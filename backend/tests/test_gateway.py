@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-import app
-from gateway import process_next
+from backend import app
+from backend.gateway import process_next
 
 SECRET = "test-only"
 BASE = "a" * 40

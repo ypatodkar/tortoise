@@ -4,9 +4,10 @@ import os
 from dotenv import load_dotenv
 from flask import Flask
 
-from gateway import ROOT, database_path, gateway
+from . import PROJECT_ROOT
+from .gateway import database_path, gateway
 
-load_dotenv(ROOT / ".env")
+load_dotenv(PROJECT_ROOT / ".env")
 app = Flask(__name__, static_folder=None)
 app.config.update(
     GITHUB_WEBHOOK_SECRET=os.getenv("GITHUB_WEBHOOK_SECRET"),

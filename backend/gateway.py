@@ -6,19 +6,20 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 from uuid import UUID
 
 from flask import Blueprint, current_app, jsonify, request
 
+from . import PROJECT_ROOT
+
+
 gateway = Blueprint("gateway", __name__)
 ACTIONS = {"opened", "reopened", "synchronize"}
-ROOT = Path(__file__).resolve().parent
 
 
 def database_path():
     configured = os.environ.get("BRANCHLINE_QUEUE_DB") or "instance/webhooks.sqlite3"
-    return ROOT / configured
+    return PROJECT_ROOT / configured
 
 
 def initialize(path):

@@ -7,14 +7,15 @@ from contextlib import closing
 
 from dotenv import load_dotenv
 
-from gateway import ROOT, database_path, initialize, process_next
+from . import PROJECT_ROOT
+from .gateway import database_path, initialize, process_next
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Drain queued deliveries and exit.")
     args = parser.parse_args()
-    load_dotenv(ROOT / ".env")
+    load_dotenv(PROJECT_ROOT / ".env")
     path = database_path()
     while True:
         try:
