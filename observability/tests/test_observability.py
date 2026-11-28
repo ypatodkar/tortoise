@@ -1,5 +1,7 @@
 """Verify the real Langfuse export boundary with synthetic GitHub responses."""
 import os
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -9,6 +11,8 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from backend import app
+from backend.ingestion import git
+from backend.ingestion.service import Repository, Ingestion
 from observability import tracing as obs
 
 
@@ -26,6 +30,14 @@ class ObservabilityTests(unittest.TestCase):
         cls.addClassCleanup(cls.sdk.shutdown)
 
     def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = patch.object(app, "sessions", app.SessionStore(Path(temp.name) / "sessions.sqlite3"))
+        store.start()
+        self.addCleanup(store.stop)
+        ref_key = patch.dict(os.environ, TORTOISE_TRACE_REF_KEY="synthetic-observability-test-key")
+        ref_key.start()
+        self.addCleanup(ref_key.stop)
         self.exporter.clear()
         client_patch = patch.object(obs, "_client", self.sdk)
         client_patch.start()
@@ -53,17 +65,19 @@ class ObservabilityTests(unittest.TestCase):
             login = self.browser.get("/auth/login")
             state = parse_qs(urlsplit(login.location).query)["state"][0]
             with patch.object(app.requests, "post", return_value=response({"access_token": "SENSITIVE_token"})), \
-                 patch.object(app.requests, "get", return_value=response({"login": "SENSITIVE_user"})):
+                 patch.object(app.requests, "get", return_value=response({"id": 12345, "login": "SENSITIVE_user"})):
                 result = self.browser.get("/auth/callback", query_string={"state": state, "code": "SENSITIVE_code"})
             self.assertEqual(result.location, "/")
             self.assertEqual(self.browser.get("/api/session").json["user"], "SENSITIVE_user")
-            self.browser.post("/auth/logout", headers={"X-Branchline": "1"})
+            self.browser.post("/auth/logout", headers={"X-Tortoise": "1"})
         s = self.spans(state)
         self.assert_child(s["github.auth.callback"], s["github.auth.start"])
         self.assert_child(s["github.auth.exchange_token"], s["github.auth.callback"])
         self.assert_child(s["github.auth.fetch_identity"], s["github.auth.callback"])
         self.assert_child(s["github.api.get"], s["github.auth.fetch_identity"])
-        self.assertIn("github.auth.logout", s)
+        user_ref = obs.trace_reference("user", 12345)
+        self.assertEqual(s["github.auth.callback"].attributes["user.id"], user_ref)
+        self.assertEqual(s["github.auth.logout"].attributes["user.id"], user_ref)
         self.assertEqual(s["github.auth.callback"].status.status_code, trace.StatusCode.OK)
 
     def test_caught_oauth_errors_and_invalid_state(self):
@@ -103,6 +117,70 @@ class ObservabilityTests(unittest.TestCase):
         self.assert_child(s["github.pull_requests.count_closed"], s["github.pull_requests.list"])
         self.assertEqual(s["github.repositories.list"].attributes["langfuse.observation.metadata.item_count"], 1)
 
+    def test_ingestion_clone_and_fetch_spans_preserve_privacy(self):
+        repo = Repository(31, "SENSITIVE_owner/project", "trunk", "SENSITIVE_origin")
+        with tempfile.TemporaryDirectory() as root:
+            service = Ingestion(root)
+            store = Path(root) / str(repo.id) / "repository.git"
+            checkout = store.parent / "checkouts" / ("1" * 40)
+            user_ref = obs.trace_reference("user", 12345)
+            repo_ref = obs.trace_reference("repo", "github/" + repo.name)
+            with patch.object(git, "clone", side_effect=lambda *_, **kwargs: store.mkdir()), \
+                 patch.object(git, "revision", return_value=checkout.name), \
+                 patch.object(git, "checkout", side_effect=lambda *_: checkout.mkdir()), \
+                 patch.object(git, "inventory", return_value=[
+                     ("SENSITIVE_file.py", "file", "Python", 10, "2" * 40, None)
+                 ]):
+                service.start(repo, "SENSITIVE_token", user_ref=user_ref, repo_ref=repo_ref)
+                service.executor.shutdown(wait=True)
+            spans = self.spans(root)
+            parent = spans["repository.ingestion"]
+            for name in ("repository.clone", "repository.checkout", "repository.discover_files", "repository.persist_metadata"):
+                self.assert_child(spans[name], parent)
+                self.assertEqual(spans[name].attributes["langfuse.trace.metadata.repo_ref"], repo_ref)
+            self.assertEqual(parent.attributes["user.id"], user_ref)
+            self.assertEqual(spans["repository.discover_files"].attributes["langfuse.observation.metadata.item_count"], 1)
+
+            self.exporter.clear()
+            restarted = Ingestion(root)
+            with patch.object(git, "revision", side_effect=git.GitError("SENSITIVE_git_error")):
+                restarted.start(repo, "SENSITIVE_token", user_ref=user_ref, repo_ref=repo_ref)
+                restarted.executor.shutdown(wait=True)
+            spans = self.spans(root)
+            self.assert_child(spans["repository.fetch"], spans["repository.ingestion"])
+            for span in spans.values():
+                self.assertEqual(span.status.status_code, trace.StatusCode.ERROR)
+
+    def test_filterable_requests_and_private_identifiers(self):
+        first_ref = obs.trace_reference("user", 12345)
+        second_ref = obs.trace_reference("user", 54321)
+        self.assertNotEqual(first_ref, second_ref)
+        paths = [
+            ("SENSITIVE_owner/Alpha", "initial_load", first_ref),
+            ("SENSITIVE_owner/Beta", "repo_switch", first_ref),
+            ("sensitive_OWNER/BETA", "manual_refresh", second_ref),
+            ("sensitive_OWNER/BETA", "SENSITIVE_unknown_trigger", None),
+        ]
+        refs = []
+        for repo, trigger, actor in paths:
+            self.exporter.clear()
+            with patch.object(app, "session", return_value={"token": "SENSITIVE_token", "user_ref": actor}), \
+                 patch.object(app.requests, "get", return_value=response([])):
+                r = self.browser.get(f"/api/repos/{repo}/pulls", query_string={"trigger": trigger})
+                self.assertEqual(r.status_code, 200)
+            self.spans()
+            expected = "unknown" if trigger.startswith("SENSITIVE_") else trigger
+            ref = obs.trace_reference("repo", "github/" + repo.casefold())
+            refs.append(ref)
+            for span in self.exporter.get_finished_spans():
+                attrs = span.attributes
+                self.assertEqual(attrs.get("user.id"), actor)
+                for prefix in ("langfuse.trace.metadata.", "langfuse.observation.metadata."):
+                    self.assertEqual(attrs[prefix + "trigger"], expected)
+                    self.assertEqual(attrs[prefix + "repo_ref"], ref)
+        self.assertNotEqual(refs[0], refs[1])
+        self.assertEqual(refs[1:], [refs[1]] * 3)
+
     def test_telemetry_preserves_errors_without_exporting_text(self):
         with patch.object(app, "access_token", return_value="SENSITIVE_token"), \
              patch.object(app.requests, "get", side_effect=requests.ConnectionError("SENSITIVE_headers_and_url")):
@@ -111,9 +189,28 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(s["github.api.get"].status.status_code, trace.StatusCode.ERROR)
         self.assertEqual(s["github.repositories.list"].attributes["langfuse.observation.metadata.http_status"], 502)
 
+    def test_knowledge_spans_export_only_counts_and_costs(self):
+        from backend.knowledge.structure import analyze
+        with obs.operation(obs.Operation.INDEX):
+            analyze(b'# SENSITIVE_comment\ndef SENSITIVE_name(): return "SENSITIVE_text"\n', "Python", 500)
+            with obs.operation(obs.Operation.SUMMARY) as span:
+                span.input_tokens, span.output_tokens, span.usage_cost_usd = 25, 10, 0.0001
+            with obs.operation(obs.Operation.CACHE) as cache:
+                cache.cache_hits, cache.cache_misses = 2, 1
+                trace.get_current_span().set_attribute("langfuse.observation.metadata.input_tokens", "SENSITIVE_secret")
+        spans = self.spans()
+        for name in ("knowledge.parse","knowledge.extract","knowledge.chunk","knowledge.summarize","knowledge.cache"):
+            self.assert_child(spans[name],spans["knowledge.index"])
+        self.assert_child(spans["knowledge.preprocess"],spans["knowledge.chunk"])
+        self.assertEqual(spans["knowledge.summarize"].attributes["langfuse.observation.metadata.input_tokens"],25)
+        self.assertEqual(spans["knowledge.cache"].attributes["langfuse.observation.metadata.cache_hits"],2)
+
     def test_export_filter_and_attribute_mask(self):
         with obs.operation(obs.Operation.GET):
             span = trace.get_current_span()
+            span.set_attribute("user.id", "SENSITIVE_user")
+            span.set_attribute("langfuse.trace.metadata.repo_ref", "SENSITIVE_repo")
+            span.set_attribute("langfuse.trace.metadata.trigger", "SENSITIVE_label")
             span.set_attribute("langfuse.observation.input", "SENSITIVE_inputs")
             span.set_attribute("langfuse.observation.output", "SENSITIVE_source_code")
             span.set_attribute("langfuse.observation.metadata.unexpected", "SENSITIVE_secret")
