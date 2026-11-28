@@ -1,20 +1,26 @@
-"""Branchline's same-origin API and React application server."""
+"""Tortoise's same-origin API and React application server."""
 import base64
 import hashlib
 import os
+import re
 import secrets
 import sqlite3
 import time
+from functools import lru_cache
 from threading import Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, jsonify, redirect, request, send_from_directory
+from flask import Flask, g, jsonify, redirect, request, send_from_directory
 
-from observability.tracing import Operation, Outcome, configure, operation
+from observability.tracing import Operation, Outcome, configure, operation, trace_reference
+from .ingestion.service import Ingestion, Repository
+from .knowledge.service import Knowledge
+from .knowledge.enrichment import Settings
 from . import PROJECT_ROOT
 from .demo import REPOS, pulls
+from .session_store import SessionStore, session_digest
 from .gateway import database_path, gateway, revision_statuses
 
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -27,31 +33,48 @@ app.config.update(
     MAX_CONTENT_LENGTH=25 * 1024 * 1024,
 )
 app.register_blueprint(gateway)
+ingestion = Ingestion(PROJECT_ROOT / (os.getenv("TORTOISE_INGESTION_DIR") or "instance/knowledge"))
+knowledge = Knowledge(ingestion)
 ORIGIN = os.getenv("APP_ORIGIN", "http://127.0.0.1:4173").rstrip("/")
 CALLBACK = ORIGIN + "/auth/callback"
 CLIENT = os.getenv("GITHUB_CLIENT_ID")
 SECRET = os.getenv("GITHUB_CLIENT_SECRET")
-COOKIE = "branchline_session"
+COOKIE = "tortoise_session"
+LEGACY_COOKIE = "branchline_session"
 PAGE_SIZE = 6
-sessions = {}
+sessions = SessionStore(PROJECT_ROOT / "instance" / "auth" / "sessions.sqlite3")
 lock = Lock()
 
 
+def session_cookie():
+    # Existing browser sessions expire naturally under their original name.
+    return request.cookies.get(COOKIE) or request.cookies.get(LEGACY_COOKIE)
+
+
+def dashboard_request():
+    # Older open tabs can still finish their current dashboard actions.
+    return request.headers.get("X-Tortoise", request.headers.get("X-Branchline")) == "1"
+
+
+@lru_cache(maxsize=256)
+def repository_grants(session_id_digest):
+    # Short-lived repository permission checks can be repeated after restart.
+    return {}
+
+
 def session():
-    sid = request.cookies.get(COOKIE, "")
-    with lock:
-        now = time.time()
-        for key in [k for k, v in sessions.items() if v["expires"] <= now]:
-            sessions.pop(key, None)
-        return sessions.get(sid, {})
+    if "identity" not in g:
+        cookie = session_cookie()
+        g.identity = sessions.read(cookie)
+        if "token" in g.identity:
+            g.identity["ingestion_access"] = repository_grants(session_digest(cookie))
+    return g.identity
 
 
 def issue(response, data, ttl):
-    sid = secrets.token_urlsafe(32)
-    session()  # Expire abandoned sessions on new connections as well as reads.
-    with lock:
-        sessions.pop(request.cookies.get(COOKIE, ""), None)
-        sessions[sid] = {**data, "expires": time.time() + ttl}
+    sid = sessions.rotate(session_cookie(), data, ttl)
+    if LEGACY_COOKIE in request.cookies:
+        response.delete_cookie(LEGACY_COOKIE)
     response.set_cookie(COOKIE, sid, max_age=ttl, httponly=True, secure=ORIGIN.startswith("https://"), samesite="Lax")
     return response
 
@@ -97,6 +120,7 @@ def github(path, token, *, params=None):
                                     headers=headers, params=params, timeout=15)
             call.http_status = resp.status_code
             if resp.status_code == 401:
+                sessions.revoke(session_cookie())
                 raise ApiError("Your GitHub session has expired. Reconnect your account.", 401)
             if resp.status_code in (403, 429):
                 raise ApiError("GitHub limited this request. Check repository access or try again later.", resp.status_code)
@@ -116,10 +140,9 @@ def callback():
         if not state or not secrets.compare_digest(state.encode(), pending.get("state", "").encode()):
             auth.outcome = Outcome.INVALID_STATE
             return redirect("/?connect=invalid")
-        with lock:
-            if sessions.pop(request.cookies.get(COOKIE), None) is None:
-                auth.outcome = Outcome.INVALID_STATE
-                return redirect("/?connect=invalid")
+        if not sessions.revoke(session_cookie()):
+            auth.outcome = Outcome.INVALID_STATE
+            return redirect("/?connect=invalid")
         if request.args.get("error") or not request.args.get("code"):
             auth.outcome = Outcome.CANCELLED
             return redirect("/?connect=cancelled")
@@ -136,19 +159,21 @@ def callback():
         except (KeyError, ValueError, requests.RequestException, ApiError):
             auth.outcome = Outcome.UPSTREAM_ERROR
             return redirect("/?connect=failed")
-        return issue(redirect("/"), {"token": token, "user": user["login"]}, 8 * 3600)
+        auth.user_ref = trace_reference("user", user.get("id"))
+        return issue(redirect("/"), {"token": token, "user": user["login"], "user_ref": auth.user_ref}, 8 * 3600)
 
 
 @app.post("/auth/logout")
 def logout():
-    with operation(Operation.LOGOUT) as auth:
-        if request.headers.get("Origin", ORIGIN) != ORIGIN or request.headers.get("X-Branchline") != "1":
+    with operation(Operation.LOGOUT, user_ref=session().get("user_ref")) as auth:
+        if request.headers.get("Origin", ORIGIN) != ORIGIN or not dashboard_request():
             auth.outcome = Outcome.REJECTED
             raise ApiError("Invalid request.", 403)
-        with lock:
-            sessions.pop(request.cookies.get(COOKIE), None)
+        sessions.revoke(session_cookie())
         response = jsonify(ok=True)
         response.delete_cookie(COOKIE)
+        if LEGACY_COOKIE in request.cookies:
+            response.delete_cookie(LEGACY_COOKIE)
         return response
 
 
@@ -166,7 +191,8 @@ def access_token():
 
 @app.get("/api/repos")
 def repos():
-    with operation(Operation.REPOSITORIES) as listing:
+    with operation(Operation.REPOSITORIES, user_ref=session().get("user_ref"),
+                   trigger=request.args.get("trigger", "unknown")) as listing:
         token = access_token()
         listing.demo = not token
         if not token:
@@ -175,7 +201,7 @@ def repos():
         page = max(1, request.args.get("page", 1, type=int))
         rows, links = github("/user/repos", token, params={"per_page": 100, "page": page, "sort": "pushed"})
         listing.item_count = len(rows)
-        return jsonify(items=[{"name": r["full_name"], "description": r["description"], "private": r["private"]} for r in rows], more="next" in links)
+        return jsonify(items=[{"id": r.get("id"), "name": r["full_name"], "description": r["description"], "private": r["private"]} for r in rows], more="next" in links)
 
 
 def pull_count(path, token, state):
@@ -197,7 +223,11 @@ def pull_count(path, token, state):
 
 @app.get("/api/repos/<owner>/<name>/pulls")
 def dashboard(owner, name):
-    with operation(Operation.PULL_REQUESTS) as listing:
+    identity = session()
+    source = "demo" if not identity.get("token") and request.args.get("mode") == "demo" else "github"
+    repo_ref = trace_reference("repo", f"{source}/{owner.casefold()}/{name.casefold()}")
+    with operation(Operation.PULL_REQUESTS, user_ref=identity.get("user_ref"), repo_ref=repo_ref,
+                   trigger=request.args.get("trigger", "unknown")) as listing:
         return list_pull_requests(owner, name, listing)
 
 
@@ -249,6 +279,127 @@ def list_pull_requests(owner, name, listing):
     total = sum(counts.values()) if state == "all" else counts[state]
     listing.item_count = len(items)
     return jsonify(items=items, counts=counts, total=total, next=str(page + 1) if "next" in links else None)
+
+
+def ingestion_repository(repo_id, token):
+    data, _ = github(f"/repositories/{repo_id}", token)
+    if not isinstance(data, dict):
+        raise ApiError("GitHub returned incomplete repository details.", 502)
+    name, branch = data.get("full_name"), data.get("default_branch")
+    if (type(data.get("id")) is not int or data["id"] != repo_id
+            or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", name)
+            or name.split("/")[1] in {".", ".."} or not isinstance(branch, str) or not branch):
+        raise ApiError("GitHub returned incomplete repository details.", 502)
+    return Repository(repo_id, name, branch, f"https://github.com/{name}.git")
+
+
+@app.route("/api/repositories/<int:repo_id>/ingestion", methods=["GET", "POST"])
+def repository_ingestion(repo_id):
+    identity = session()
+    token = identity.get("token")
+    if not token:
+        raise ApiError("Connect GitHub to enable Tortoise.", 401)
+    if repo_id < 1 or repo_id > 2**63 - 1:
+        raise ApiError("Invalid repository ID.", 400)
+    starting = request.method == "POST"
+    if starting and not dashboard_request():
+        raise ApiError("Invalid request.", 403)
+    # Recheck permissions on every mutation and periodically during polling.
+    # Cached grants stay inside the user's server-side session.
+    with lock:
+        expires = identity.get("ingestion_access", {}).get(repo_id, 0)
+    if starting or expires <= time.monotonic():
+        repo = ingestion_repository(repo_id, token)
+        with lock:
+            identity.setdefault("ingestion_access", {})[repo_id] = time.monotonic() + 30
+        if starting:
+            ingestion.start(repo, token, user_ref=identity.get("user_ref"),
+                            repo_ref=trace_reference("repo", "github/" + repo.name.casefold()))
+            return jsonify(status="queued"), 202
+    row = ingestion.status(repo_id)
+    if not row:
+        return jsonify(status="disabled")
+    return jsonify({key: row[key] for key in (
+        "status", "default_branch", "commit_sha", "last_synced_at", "file_count", "received_percent", "error",
+    )})
+
+
+@app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])
+def repository_knowledge(repo_id):
+    identity = session()
+    token = identity.get("token")
+    if not token:
+        raise ApiError("Connect GitHub to inspect source.", 401)
+    if not 0 < repo_id < 2**63:
+        raise ApiError("Invalid repository ID.", 400)
+    starting = request.method == "POST"
+    if starting and (not dashboard_request() or request.headers.get("Origin", ORIGIN) != ORIGIN):
+        raise ApiError("Invalid request.", 403)
+    repo = ingestion.status(repo_id)
+    if not repo or not repo["commit_sha"]:
+        raise ApiError("Sync this repository first.", 409)
+    sha = repo["commit_sha"]
+    grant = ("contents", repo_id, sha)
+    with lock:
+        expires = identity.get("ingestion_access", {}).get(grant, 0)
+    if starting or expires <= time.monotonic():
+        remote = ingestion_repository(repo_id, token)
+        github(f"/repos/{remote.name}/git/commits/{sha}", token)
+        with lock:
+            identity.setdefault("ingestion_access", {})[grant] = time.monotonic() + 30
+    try:
+        config = Settings.load(repo_id)
+    except (TypeError, ValueError, AttributeError):
+        raise ApiError("Check the knowledge base settings and model pricing on the server.", 503)
+    scope = repo_id, sha, config.strategy
+    knowledge.initialize()
+    if starting:
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get("sha") != sha:
+            raise ApiError("The synced revision changed. Reopen the knowledge base.", 409)
+        action = body.get("action")
+        if action not in ("preview", "enrich"):
+            raise ApiError("Unknown knowledge base action.", 400)
+        authorized = body.get("authorize_openai_source") is True
+        if action == "enrich":
+            if not authorized:
+                raise ApiError("Authorize sending this revision's source to OpenAI first.", 403)
+            preview = knowledge.preview(scope, config)
+            if (
+                body.get("plan") != preview["plan"]
+                or preview["status"] not in ("ready", "partial", "interrupted", "failed")
+                or preview["files"] != preview["parsed"] + preview["skipped"] + preview["parse_failures"]
+            ):
+                raise ApiError("Build and inspect a dry run for this revision first.", 409)
+            if not os.getenv("OPENAI_API_KEY"):
+                raise ApiError("Configure OPENAI_API_KEY on the server first.", 503)
+        if not knowledge.start(
+            scope,
+            config,
+            action,
+            authorized=authorized,
+            user_ref=identity.get("user_ref"),
+            repo_ref=trace_reference("repo", "github/" + repo["name"].casefold()),
+        ):
+            raise ApiError("A knowledge base job is already running for this repository.", 409)
+        return jsonify(accepted=True), 202
+    if request.args.get("sha", sha) != sha:
+        raise ApiError("The synced revision changed. Reopen the knowledge base.", 409)
+    if "chunk" in request.args:
+        detail = knowledge.detail(scope, config, request.args["chunk"])
+        if not detail:
+            raise ApiError("Chunk unavailable for this revision.", 404)
+        return jsonify(detail)
+    offset = max(0, min(request.args.get("offset", 0, type=int), 2**31))
+    result = knowledge.preview(scope, config)
+    results = knowledge.db.chunks(
+        scope, config, " ORDER BY f.path,c.start_byte,c.id LIMIT 25 OFFSET ?", (offset,)
+    )
+    result["items"] = [
+        {k: row[k] for k in ("id", "path", "symbol", "kind", "start_line", "end_line", "summary_status")}
+        for row in results
+    ]
+    return jsonify(result)
 
 
 @app.route("/")

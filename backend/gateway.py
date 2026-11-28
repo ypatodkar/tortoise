@@ -18,7 +18,7 @@ ACTIONS = {"opened", "reopened", "synchronize"}
 
 
 def database_path():
-    configured = os.environ.get("BRANCHLINE_QUEUE_DB") or "instance/webhooks.sqlite3"
+    configured = os.getenv("TORTOISE_QUEUE_DB") or os.getenv("BRANCHLINE_QUEUE_DB") or "instance/webhooks.sqlite3"
     return PROJECT_ROOT / configured
 
 

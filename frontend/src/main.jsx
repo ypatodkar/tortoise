@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import "./style.css";
+import RepositoryIngestion from "./RepositoryIngestion";
 
 const pageSize = 6;
 const statuses = {
@@ -316,6 +317,7 @@ function App() {
   );
   const demo = session && !session.user;
   const cursor = cursors.at(-1);
+  const nextTrigger = useRef("initial_load");
   useEffect(() => {
     if (location.search.includes("connect="))
       history.replaceState(null, "", location.pathname);
@@ -326,11 +328,13 @@ function App() {
     setBusy(true);
     (async () => {
       const s = await get("/api/session", ctl.signal);
-      setSession(s);
+      const trigger = reload ? "retry" : "initial_load";
       const result = await get(
-        "/api/repos?mode=" + (s.user ? "live" : "demo"),
+        "/api/repos?" + new URLSearchParams({ mode: s.user ? "live" : "demo", trigger }),
         ctl.signal,
       );
+      nextTrigger.current = trigger;
+      setSession(s);
       setRepos(result.items);
       setRepo(result.items[0] || null);
       setMore(result.more);
@@ -355,6 +359,7 @@ function App() {
       sort,
       cursor,
       mode: session.user ? "live" : "demo",
+      trigger: nextTrigger.current,
     });
     get(
       "/api/repos/" +
@@ -379,7 +384,7 @@ function App() {
     setLoadingMore(true);
     setMoreError("");
     try {
-      const r = await get("/api/repos?mode=live&page=" + (repoPage + 1));
+      const r = await get("/api/repos?mode=live&trigger=pagination&page=" + (repoPage + 1));
       setRepos((old) => [
         ...new Map(
           [...old, ...r.items].map((item) => [item.name, item]),
@@ -397,6 +402,7 @@ function App() {
     if (r.name !== repo?.name) {
       setData(null);
       setBusy(true);
+      nextTrigger.current = "repo_switch";
       setRepo(r);
       setFilter("all");
       setCursors([""]);
@@ -407,7 +413,8 @@ function App() {
     if (session?.configured) location.assign("/auth/login");
     else setModal("setup");
   }
-  function refresh() {
+  function refresh(trigger) {
+    nextTrigger.current = trigger;
     if (listError || !repo) setReload((n) => n + 1);
     else setVersion((n) => n + 1);
   }
@@ -415,7 +422,7 @@ function App() {
     try {
       const r = await fetch("/auth/logout", {
         method: "POST",
-        headers: { "X-Branchline": "1" },
+        headers: { "X-Tortoise": "1" },
       });
       if (!r.ok) throw Error();
       location.replace("/");
@@ -435,7 +442,7 @@ function App() {
             <span className="brand-mark">
               <GitBranch size={20} strokeWidth={2.6} />
             </span>
-            Branchline
+            Tortoise
           </div>
           <span className="nav-line" />
           <span className="nav">
@@ -530,6 +537,7 @@ function App() {
             {repo?.description && <p>{repo.description}</p>}
           </div>
         </section>
+        {repo && <RepositoryIngestion key={repo.name} repo={repo} demo={demo} connect={connect} />}
         <section className="metrics" aria-label="Pull request summary">
           <Metric
             type="total"
@@ -561,7 +569,7 @@ function App() {
               title="Refresh pull requests"
               className="icon-btn"
               disabled={busy}
-              onClick={refresh}
+              onClick={() => refresh("manual_refresh")}
             >
               <RefreshCw size={16} className={busy ? "spin" : ""} />
             </button>
@@ -573,6 +581,7 @@ function App() {
                   aria-pressed={s === filter}
                   key={s}
                   onClick={() => {
+                    nextTrigger.current = "filter_change";
                     setFilter(s);
                     setCursors([""]);
                   }}
@@ -588,6 +597,7 @@ function App() {
                 aria-label="Sort pull requests"
                 value={sort}
                 onChange={(e) => {
+                  nextTrigger.current = "sort_change";
                   setSort(e.target.value);
                   setCursors([""]);
                 }}
@@ -625,7 +635,7 @@ function App() {
                       : "No pull requests in this view.")}
                 {err && (
                   <div>
-                    <button className="btn" onClick={refresh}>
+                    <button className="btn" onClick={() => refresh("retry")}>
                       Retry
                     </button>
                     {session?.user && (
@@ -657,7 +667,10 @@ function App() {
                 className="pager"
                 aria-label="Previous page"
                 disabled={busy || cursors.length < 2}
-                onClick={() => setCursors((c) => c.slice(0, -1))}
+                onClick={() => {
+                  nextTrigger.current = "pagination";
+                  setCursors((c) => c.slice(0, -1));
+                }}
               >
                 <ChevronLeft size={16} />
               </button>
@@ -666,7 +679,10 @@ function App() {
                 className="pager"
                 aria-label="Next page"
                 disabled={busy || !data?.next || !!err}
-                onClick={() => setCursors((c) => [...c, data.next])}
+                onClick={() => {
+                  nextTrigger.current = "pagination";
+                  setCursors((c) => [...c, data.next]);
+                }}
               >
                 <ChevronRight size={16} />
               </button>
