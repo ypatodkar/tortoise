@@ -20,6 +20,9 @@ from .ingestion.service import Ingestion, Repository
 from .knowledge.service import Knowledge
 from .knowledge.evaluation import evaluate
 from .knowledge.enrichment import Settings
+from .retrieval.lexical.routes import routes as lexical_routes
+from .retrieval.lexical.service import LexicalService
+from .retrieval.lexical.source import KnowledgeSource
 from . import PROJECT_ROOT
 from .demo import REPOS, pulls
 from .session_store import SessionStore, session_digest
@@ -382,6 +385,8 @@ def knowledge_access(repo_id, historical=False):
     return identity, sha, config
 
 
+lexical = LexicalService(KnowledgeSource(knowledge), ingestion.root / "lexical")
+app.register_blueprint(lexical_routes(lexical, lambda repo_id: knowledge_access(repo_id, historical=True)))
 
 @app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])
 def repository_knowledge(repo_id):

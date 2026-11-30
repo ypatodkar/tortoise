@@ -144,6 +144,33 @@ class KnowledgeTests(unittest.TestCase):
             pass
         return self.k.preview(self.scope, cfg)
 
+    def test_lexical_adapter_reads_persisted_chunks_without_reenrichment(self):
+        from backend.retrieval.lexical.source import KnowledgeSource
+        from backend.retrieval.lexical.service import LexicalService
+        from backend.retrieval.lexical.storage import Scope, connection
+
+        self.run_job()
+        scope = Scope(*self.scope, CONFIG.profile, CONFIG.context_key)
+        service = LexicalService(KnowledgeSource(self.k), self.root / "lexical")
+        self.addCleanup(service.executor.shutdown)
+        self.assertEqual(service.maintain(scope, "build")["corpus_counts"]["C"], 0)
+        alternate = replace(scope, selection="additional-context-not-prepared")
+        self.assertEqual(service.maintain(alternate, "build")["chunks"], 1)
+        hit = service.search(scope, "charge", configurations=["B"])[0]["results"][0]
+        self.assertIn("return charge(amount) # add fee", hit["original"])
+        self.assertIn("charge", hit["identifiers"])
+        self.assertEqual(service.search(scope, "fee", configurations=["B"])[0]["results"], [])
+        with connection(service.storage.path(scope), readonly=True) as db:
+            self.assertIsNone(db.execute("SELECT original FROM fts_A_code").fetchone()[0])
+            self.assertNotIn("return charge(", db.execute("SELECT data FROM docs").fetchone()[0])
+        row = self.k.db.chunks(self.scope, CONFIG)[0]
+        with self.ing.catalog.connection() as db:
+            self.k.db.summary(db, row, CONFIG, "success", json.dumps(SUMMARY))
+        self.assertEqual(service.maintain(scope, "refresh")["modified"], 1)
+        hits = service.search(scope, "billing", configurations=["C"])[0]["results"]
+        self.assertEqual([r["chunk_id"] for r in hits], [row["id"]])
+        self.provider.assert_not_called()
+
     def test_persistent_preview_detail_and_checkpoint(self):
         stats = self.run_job()
         self.assertEqual(

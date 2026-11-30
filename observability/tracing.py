@@ -21,6 +21,11 @@ _client = None
 
 
 class Operation(str, Enum):
+    LEX_BUILD = "retrieval.lexical.build"
+    LEX_UPDATE = "retrieval.lexical.update"
+    LEX_SEARCH = "retrieval.lexical.search"
+    LEX_DELETE = "retrieval.lexical.delete"
+    LEX_EVALUATE = "retrieval.lexical.evaluate"
     INDEX = "knowledge.index"
     PARSE = "knowledge.parse"
     EXTRACT = "knowledge.extract"

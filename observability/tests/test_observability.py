@@ -60,6 +60,34 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(child.parent.span_id, parent.context.span_id)
         self.assertEqual(child.context.trace_id, parent.context.trace_id)
 
+    def test_lexical_spans_exclude_queries_source_and_benchmark_labels(self):
+        from backend.retrieval.lexical.service import LexicalService
+        from backend.retrieval.lexical.storage import Scope
+        from backend.tests.test_lexical import Source, document
+
+        scope = Scope(23, "a" * 40, "strategy", "profile", "minimal")
+        doc = document("SENSITIVE_id", "SENSITIVE_code", description="SENSITIVE_summary")
+        with tempfile.TemporaryDirectory() as root:
+            source = Source([doc])
+            service = LexicalService(source, Path(root))
+            self.addCleanup(service.executor.shutdown)
+            service.maintain(scope, "build")
+            service.save_benchmark(scope, "SENSITIVE_code", [dict(path=doc["path"], label=2)])
+            service.evaluate(scope)
+            repo_ref = obs.trace_reference("repo", "github/SENSITIVE_repo")
+            service.search(scope, "SENSITIVE_code", configurations=["A"], repo_ref=repo_ref)
+            with patch.object(source, "manifest", side_effect=RuntimeError("SENSITIVE_error")), self.assertRaises(RuntimeError):
+                service.maintain(scope, "refresh")
+            spans = self.spans(root)
+            prefix = "langfuse.observation.metadata."
+            search = spans["retrieval.lexical.search"]
+            self.assertEqual(search.attributes["langfuse.trace.metadata.repo_ref"], repo_ref)
+            self.assertEqual(search.attributes[prefix+"configuration"], "A")
+            self.assertGreaterEqual(search.attributes[prefix+"latency_ms"], 0)
+            self.assertEqual(spans["retrieval.lexical.build"].attributes[prefix+"item_count"], 1)
+            self.assertIn(prefix+"mrr", spans["retrieval.lexical.evaluate"].attributes)
+            self.assertEqual(spans["retrieval.lexical.update"].status.status_code, trace.StatusCode.ERROR)
+
     def test_oauth_across_redirect_and_safe_identity(self):
         with patch.object(app, "CLIENT", "SENSITIVE_client"), patch.object(app, "SECRET", "SENSITIVE_secret"):
             login = self.browser.get("/auth/login")
