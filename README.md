@@ -2,6 +2,8 @@
 
 A small React and Flask dashboard for browsing a GitHub repository’s pull requests. Choose a repository, filter its PRs by state, and open a PR on GitHub. The Closed filter includes merged PRs, and each merged row has its own badge.
 
+[Manual PR review](#manual-pr-review) · **Review tools** · [Tool reference](#review-tools) · [Python integration example](#python-integration-example)
+
 ## Project layout
 
 | Folder | Contents |
@@ -112,8 +114,8 @@ Set `TORTOISE_TRACE_REF_KEY` to a persistent, random server-side secret shared a
 ## Inspect and enrich a synced revision
 
 1. Select a synced repository, choose **Inspect knowledge base**, then **Build local index & preview cost**. This background job reads immutable blobs for the published default-branch commit. Local inspection and estimates work without an OpenAI key.
-2. Select a symbol to see its original text, comment-free text, syntax facts or inferred summary. The preview reports parsed and skipped files, parse failures, chunks, existing summaries, and estimated remaining tokens and cost. It includes pending work that may exceed the repository budget.
-3. To enable paid enrichment, configure `OPENAI_API_KEY` on the server and restart the dashboard. Review the estimate, check the authorization box for the displayed repository and commit, and choose **Generate summaries**. This sends original excerpts (including comments) and limited structural context to OpenAI. All repositories use this opt-in flow. Inspection and job submission verify GitHub contents access.
+2. The explorer opens the first chunk automatically. Search for a file or symbol, then use **Source**, **Cleaned**, **Structure**, or **Summary** to inspect it. **View summaries** filters the explorer to completed results. The preview reports parsed and skipped files, parse failures, chunks, existing summaries, and estimated remaining tokens and cost. It includes pending work that may exceed the repository budget.
+3. To enable paid enrichment, configure `OPENAI_API_KEY` on the server and restart the dashboard. Choose **Review generation**, check the estimate and budget, authorize the displayed repository and commit, then choose **Generate summaries**. This sends original excerpts (including comments) and limited structural context to OpenAI. All repositories use this opt-in flow. Inspection and job submission verify GitHub contents access.
 4. After a restart, repeat the local preview or authorize another enrichment run. The file checkpoints and completed summaries survive interruption. The inspector shows recent provider attempts for the selected chunk under **Structure**. A failed response with reported usage still counts toward the budget.
 
 ### Structure and storage
@@ -122,16 +124,167 @@ Set `TORTOISE_TRACE_REF_KEY` to a persistent, random server-side secret shared a
 
 The Git blob is the source for both views. The cleaned view masks ordinary syntax comments in place and preserves strings, line breaks and byte positions. Python docstrings remain and have separate syntax facts. The catalog stores locations and syntax facts. Unknown extensions, binary files, common generated/vendor/build paths, lock files, datasets and files above the size limit skip summarization. Syntax or encoding failures are counted per file and can be retried.
 
-The ingestion catalog also contains `kb_jobs`, `kb_files`, `kb_chunks`, `kb_summaries` and `kb_attempts`. File identity uses repository ID and path. Chunk identity includes the revision, strategy, file and span. A strategy/version and its size settings select an independent set of chunks. Chunk content, context, model, prompt version, output schema and output limit determine reuse of inferred summaries within a repository, including across commits.
+The ingestion catalog also contains `kb_jobs`, `kb_files`, `kb_chunks`, `kb_summaries` and `kb_attempts`. Each provider request has one usage entry, linked to its chunks through `kb_attempt_chunks`. File identity uses repository ID and path. Chunk identity includes the revision, strategy, file and span. A strategy/version and its size settings select an independent set of chunks. Chunk content, context, model, prompt version, output schema and output limit determine reuse of inferred summaries within a repository, including across commits.
 
 ### Enrichment controls
 
-The independent provider in `backend/knowledge/enrichment.py` uses the official OpenAI Python SDK, a strict JSON response schema and `store=False`. Inferences cover behavior, purpose, inputs, outputs, side effects and keywords. Repository text is supplied as untrusted user data. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+The independent provider in `backend/knowledge/enrichment.py` uses the official OpenAI Python SDK, a strict JSON response schema and `store=False`. The v3 summary contains a description and retrieval keywords. Simple operations get one short sentence. More complex chunks can use two or three sentences when a decision, constraint or side effect helps distinguish them in search. To re-enrich existing chunks under the new prompt, choose **Review generation** on the indexed revision. The original chunks are reused. Repository text is supplied as untrusted user data. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 
-The optional settings in `.env.example` use the prefix `TORTOISE_KB_`. Set `MODEL`, `PROMPT_VERSION`, `OUTPUT_LIMIT`, `CHUNK_BYTES` and `FILE_BYTES` to tune the pipeline. `CONCURRENCY` sets parallel calls per repository, `RPM` spaces request starts across jobs in a dashboard process, and `RETRIES` caps transient retries with exponential backoff. A file lock permits one knowledge job per repository across local processes.
+The optional settings in `.env.example` use the prefix `TORTOISE_KB_`. Set `MODEL`, `PROMPT_VERSION`, `OUTPUT_LIMIT`, `CHUNK_BYTES` and `FILE_BYTES` to tune the pipeline. `CONCURRENCY` sets parallel calls per repository, `RPM` spaces request starts across jobs in a dashboard process, and `RETRIES` caps retries per chunk with exponential backoff. A file lock permits one knowledge job per repository across local processes.
+
+Grouped mode sends adjacent chunks from one file with a shared prompt, schema and file context. `GROUP_SIZE` defaults to 8. Smaller files and the request limits (`GROUP_INPUT_TOKENS=32000`, `GROUP_OUTPUT_TOKENS=2800`) can produce smaller groups. Each chunk receives `OUTPUT_LIMIT` tokens of output allowance. A chunk that cannot fit on its own appears in **Index details & usage**. The dry run counts planned requests before retries or repository-budget deferrals. Each returned ID is validated independently. Missing, duplicate and invalid results can retry while valid siblings are cached immediately. Choose an **Enrichment experiment** in the inspector to compare individual or grouped requests with minimal or additional context. The server defaults are `TORTOISE_KB_MODE=grouped` and `TORTOISE_KB_CONTEXT_MODE=additional`. Switching experiments previews that combination locally. All four experiments share the cumulative repository budget.
+
+**Minimal context** reproduces the previous v3 request and reuses its summaries. The file header contains path, language and the first 12 imports (up to 240 characters each). Each item includes its ID, kind, symbol, enclosing symbol, part number and original source with comments.
+
+**Additional context** includes the GitHub repository name and available About description. It selects enclosing headers, imports used by the chunk and referenced same-file declarations from existing syntax facts. Each group sends file metadata and the distinct evidence excerpts once. Each chunk identifies its own evidence. `TORTOISE_KB_CONTEXT_BYTES` defaults to 1200 bytes for selected excerpts per chunk and separately caps the project description. Individual excerpts are limited to 384 bytes. The shared request still obeys its input-token limit. SQLite stores byte ranges and fingerprints for excerpts. The worker reads the excerpts from Git. Cache keys incorporate the supplied metadata, selected excerpts and referenced declaration hashes. Moving a declaration or changing an unrelated part of the file can therefore reuse a summary without reparsing existing chunks.
+
+**Evaluation for this experiment** reports the union of covered byte ranges relative to all bytes in parsed files, plus the tracked-file byte total. Overlap counts repeated coverage within each file. Duplicate chunks count repeated content hashes across the revision. Size and description-length distributions report minimum, median, nearest-rank p95 and maximum. The summary-to-source ratio compares local lexical tokens (words and punctuation) in descriptions and keywords to the same units in their successful chunks. Per-chunk cost and latency divide measured request totals by participating chunk attempts, counting retries and charging each request once. Unknown costs and historical requests without experiment measurements are omitted from those averages.
 
 `TOKEN_BUDGET` and `COST_BUDGET` are cumulative limits per repository across revisions. For a specific repository, set e.g. `TORTOISE_KB_REPO_BUDGETS={"123":{"token_budget":50000,"cost_budget":0.50}}`. Each attempt reserves a conservative input allowance based on UTF-8 byte length plus prompt/schema overhead and the configured output limit. Concurrent reservations are atomic. Known usage replaces the reservation. A lost response or interrupted call with unknown usage keeps its reservation so a retry cannot silently spend it again.
 
-Dry-run input tokens are approximate (one token per three UTF-8 bytes including prompt overhead). Output estimates use the configured cap. After a response, usage costs use the provider's token counts and the configured `INPUT_PRICE` and `OUTPUT_PRICE` in USD per million tokens. These estimates use standard input rates and can differ from the invoice, including prompt-cache discounts. Override both rates when changing models. [Default model pricing](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
+Available tokens equal the repository limit minus recorded input and output tokens and outstanding reservations, with a floor of zero. The USD balance uses the same rule. To delegate budget increases, set `TORTOISE_KB_BUDGET_ADMIN_IDS` to a comma-separated list of immutable GitHub account IDs in the server environment and restart. Listed users with current repository access can choose **Increase repository budget** in the inspector. The new total limits persist in SQLite. Saving them preserves usage and results, and a paid run still requires explicit consent. A running job keeps the limits authorized when it started.
 
-Langfuse's `knowledge.index` trace covers parsing, extraction, chunking, preprocessing, cache decisions, summaries and cost estimates. Telemetry uses durations, outcomes and numeric measurements. Source, paths, prompts, response bodies and credentials stay outside the trace.
+Dry-run input tokens are approximate (one token per three UTF-8 bytes including one prompt, schema and file header per planned request). Output estimates use the configured cap. After a response, usage costs use the provider's token counts and the configured `INPUT_PRICE` and `OUTPUT_PRICE` in USD per million tokens. These estimates use standard input rates and can differ from the invoice, including prompt-cache discounts. Override both rates when changing models. [Default model pricing](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
+
+Langfuse's `knowledge.index` trace covers parsing, extraction, chunking, preprocessing, cache decisions, summaries and cost estimates. Each `knowledge.summarize` span measures one provider attempt, including its group size, request count, latency, failed chunk count and fraction, and available token usage and cost. Source, paths, prompts, response bodies and credentials stay outside the trace.
+
+## Search a repository snapshot
+
+Select a synced repository, open **Retrieval playground**, and choose **Build index**. The structural knowledge base must already contain a completed indexing pass for the selected revision. Summaries are optional. **Refresh index** picks up added, changed or deleted chunks and newly available descriptions. Open **Index settings** for maintenance, coverage, disk usage and duration. Its **Snapshot and enrichment** form selects a different commit or enrichment experiment.
+
+**Search** opens with examples from the selected snapshot. Choose a symbol or enter your own query. **Compare** runs that query against four independent BM25 corpora. Each uses its own document counts, lengths and term frequencies.
+
+| Corpus | Searchable fields |
+| --- | --- |
+| A | Original code, including comments |
+| B | Comment-free code |
+| C | Existing AI descriptions and keywords, for chunks with metadata |
+| D | Comment-free code, identifiers, qualified symbols, descriptions and keywords |
+| All fields | All seven fields, including file paths and original code |
+
+Code-aware search preserves qualified identifiers and expands camelCase and snake_case terms. Standard tokenization uses SQLite's default Unicode tokenizer. Queries treat words as literal alternatives. **Exact identifier** verifies the complete identifier or a qualified-name component against enabled fields. Set a field's weight to zero to exclude matches there. Scores increase with relevance within the selected corpus. Select any result to inspect its Git source, location, matching terms and metadata. **Use in benchmark** copies the query and location into a draft for you to label.
+
+**Benchmarks** stores your queries and file, symbol or inclusive line-range judgments for a repository and commit. These judgments are shared across chunking strategies and survive deleting an index. Assign relevance from 0 to 3. Evaluation treats positive labels as relevant. Each target earns credit once, and overlapping hits on an already credited source range receive no additional credit. Precision divides credited hits by K, recall divides by the number of positive targets, and reciprocal rank uses the first credited position. The table averages over queries, excluding undefined recall. Latency includes BM25 ranking and reading source for the results. With an empty dataset, add a judgment before running evaluation.
+
+The Flask service lives in `backend/retrieval/lexical/`. It uses Python's SQLite library with FTS5 and SQLite 3.43+ for contentless-delete tables. Under the ingestion directory, `lexical/catalog.sqlite3` holds jobs and benchmarks. Each repository, commit, strategy and enrichment selection has a separate index database containing chunk metadata, Git references and FTS postings. Source previews come from the local Git store. Builds and refreshes publish transactionally while reads continue against the previous publication. A stopped worker can be retried with **Refresh index** or **Build index**. Indexing, querying and evaluation run locally without model calls.
+
+The dashboard uses the repository-authorized `/api/repositories/<repo_id>/lexical` endpoint. GET returns status, statistics and scope. POST accepts `build`, `refresh`, `rebuild`, `delete`, `search`, `save_benchmark` or `evaluate`. Service callers can use `LexicalService` directly. A local operator with access to the repository store can also run the CLI from the project root.
+
+```sh
+python -m backend.retrieval.lexical build "$REPO_ID"
+python -m backend.retrieval.lexical search "$REPO_ID" --sha "$COMMIT_SHA" --query "session token" --corpus compare
+python -m backend.retrieval.lexical --help
+```
+
+When tracing is enabled, `retrieval.lexical.*` spans record timing, counts, configuration, evaluation scores and outcomes. Queries, file paths, source text, descriptions and judgment details stay local.
+
+## Semantic search
+
+Open **Retrieval playground → Semantic search → Estimate index build**. The estimate shows token count, cached inputs, requests, estimated cost, retry allowance and the remaining repository budget. Review the transfer details and choose **Index snapshot** to start. **Review refresh** picks up changed metadata, added chunks and deletions. A failed or interrupted build can resume through the same control. Existing complete snapshots remain published until the replacement is ready.
+
+The default configuration uses `text-embedding-3-small` with 1,536 dimensions. Model and dimension changes select a separate index. Batch size, token limits, concurrency, rate limits and retries are configured in [.env.example](.env.example). On its first use, tiktoken downloads its public cl100k_base vocabulary. For offline estimates, warm that cache during setup with `python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")'`. Inputs over the per-input or configured request limit are reported before transmission.
+
+Choose **Review search** for a query estimate. Uncached queries require transfer authorization. Choosing **Lexical and semantic** shows the enriched BM25 ranking and cosine ranking side by side. **Review benchmark comparison** evaluates both using the same saved judgments, commit, chunking strategy, enrichment selection and result limit. The evaluation reports macro precision, recall, MRR, mean retrieval latency, embedding costs and storage. Query latency includes cache lookup or provider time, local vector ranking and source hydration. The semantic storage figure measures snapshot payload, including referenced Float32 vectors. The lexical figure includes its complete experiment database. Shared upstream ingestion and summary costs are outside these figures.
+
+The service lives under `backend/retrieval/semantic/`. It hashes a versioned JSON representation containing the cleaned chunk, summary, keywords, qualified symbol, path and language. Each repository has its own SQLite database. Identical chunk inputs can reuse embeddings across commits within that repository. Query cache entries are isolated to the selected snapshot and embedding configuration. Results read their original source from Git. Deleting an index removes its membership, query cache and unshared vectors. Charges and outstanding reservations stay in the knowledge catalog.
+
+Budget reservations cover each attempt and retry in the same transaction domain as summary requests. Actual cost is calculated from provider-reported input tokens at the model rate. If the provider might have processed a request and usage is unavailable, its reservation remains outstanding. The worker checkpoints valid response indexes independently. Langfuse receives numeric timings, costs, batch sizes, cache counts, failures and retry counts.
+
+The local CLI defaults to a local operator's synced commit. Use the plan identifier from a fresh preview when authorizing execution.
+
+```sh
+python -m backend.retrieval.semantic preview "$REPO_ID"
+python -m backend.retrieval.semantic build "$REPO_ID" --plan "$PLAN" --authorize-openai
+python -m backend.retrieval.semantic preview "$REPO_ID" --kind query --query "session expiration"
+python -m backend.retrieval.semantic --help
+```
+
+## Relational search
+
+Open **Retrieval playground → Relational search**. Choose **Build graph** on a snapshot with a structural index. Once ready, the explorer opens on a symbol with connected calls when one is available. Search by symbol or file path, choose **Calls made**, **Called by** or **Nested symbols**, and follow a node. Click a connection line or expand a **List** row to inspect the exact use site. **Source** shows the definition and its structural chunks. Choose **1 hop** for direct connections or **Up to 2–5 hops** for indirect connections. Select the hop count beneath a graph node to read its shortest path from the starting symbol. **Filters** controls resolution and the node and edge limits (25 nodes and 50 edges initially). Nodes include the starting symbol and each unresolved use site. Repeated calls between the same symbols share a map line and keep their individual sites in **List**. **Index details** contains statistics, refresh and deletion.
+
+Graphs cover parsed Python and JavaScript files, including CommonJS and ES modules. The service reuses stored Tree-sitter facts, chunks and available enrichment. A local syntax pass over changed files supplies lexical bindings, import aliases and exports. Source previews read immutable Git blobs. No model credentials are required. JSX, TypeScript and TSX fall outside the current resolver.
+
+Each symbol has a snapshot, file, qualified name, lexical environment, location and links to available chunks. Edges include their type, direction, source site and resolution status. **Resolved** means a unique target under the supported static binding rules. **Inferred** means the target depends on a receiver inference, such as a method on a locally constructed instance. **Ambiguous** means multiple bindings are possible. **External** covers recognized builtins and imports outside the indexed repository. **Unresolved** covers missing local imports, dynamic dispatch and other expressions without a supported binding. These last three statuses preserve the use site without linking to a guessed symbol. Runtime mutation, package-specific import maps and general data flow are outside the resolver.
+
+The service in `backend/retrieval/relational/` uses a SQLite database per repository. It publishes each commit, chunk strategy and enrichment selection atomically. Symbols and edges have separate incoming and outgoing lookup indexes. Refresh reuses extraction by path, Git blob and extractor version. The index records which files each consumer consulted, including re-exports and missing import candidates. Adding, modifying or deleting a dependency relinks its affected consumers. Index statistics show the estimated snapshot payload and the physical size allocated to the entire repository graph database separately.
+
+**Evaluation** accepts manually labeled definition sets, caller/callee/dependency sets and individual reference sites. Definition labels cover one file and symbol type. Relationship cases cover the unique direct neighbors of a source symbol. Precision and recall aggregate matched, returned and expected symbols across the labeled cases. Resolution accuracy checks the status and, where applicable, the exact target. Coverage is the fraction of non-structural reference edges with a resolved or inferred target across the snapshot. Latency measures local lookup time. A missing denominator displays as unavailable. Judgments are commit-specific and survive deleting and rebuilding an index.
+
+The repository-authorized `/api/repositories/<repo_id>/relational` endpoint accepts GET for status and POST with `action` set to `build`, `refresh`, `delete`, `query`, `judgments`, `save_judgment` or `evaluate`. Query operations include `find_symbol`, `get_definition`, `find_references`, `get_callers`, `get_callees`, `get_imports`, `get_importers`, `get_dependencies`, `get_dependents` and `get_related_context`. Traversals accept optional `direction`, `types`, `statuses`, `depth` (1–5, default 1), `max_nodes` (1–101 including the starting symbol), `max_edges` (1–100) and `include_source`. The existing `limit` supplies the edge limit when `max_edges` is omitted (API default 20). The API node limit defaults to the edge limit plus one. Each symbol includes its shortest hop distance and an ordered path of edge IDs. Each match retains the path to that individual evidence edge, including cycle-closing edges. The `traversal` object reports actual counts and which limits omitted results. Use `get_evidence` with an edge ID or `get_chunk` with a chunk ID for an individual source preview.
+
+A local operator can also run the service directly. Pass `--sha` to select a previously indexed knowledge snapshot.
+
+```sh
+python -m backend.retrieval.relational build "$REPO_ID"
+python -m backend.retrieval.relational query "$REPO_ID" --body '{"operation":"find_symbol","query":"createAccountApi"}'
+python -m backend.retrieval.relational query "$REPO_ID" --body '{"operation":"get_callees","symbol_id":"<id from find_symbol>","depth":2}'
+```
+
+When Langfuse tracing is enabled, `retrieval.relational.*` spans record extraction, resolution, publication and traversal timing, counts and outcomes. Paths, symbol names, queries, source and judgments stay local.
+
+## Review tools
+
+The five functions in `backend.review_tools` are available to trusted Python callers. Bind a short-lived tool set after the caller selects a PR. The Flask integration uses the current GitHub session to verify the PR, both repository IDs, and contents access to each exact commit. A fork head gets its own repository scope. Workers with their own authenticated GitHub client can use `bind_pull_request` directly.
+
+| Tool | Returned evidence |
+| --- | --- |
+| `lexical_search` | Ranked identifier or keyword matches with scores, chunk IDs, file paths, line spans and excerpts from the chosen snapshot. |
+| `semantic_search` | Semantic matches with the same evidence fields. Cached query vectors work locally. On a cache miss, the host receives `approval_required`, the plan ID and the maximum estimated cost. After user approval of that plan, the host can bind with `approved_embedding_plans={plan_id}`. Existing budget and plan checks run again at execution. |
+| `relational_search` | Use `find_symbol` first. Then pass its symbol ID at the same revision to get a definition or traverse callers, callees, imports, dependencies, or references. Each traversal match includes hop distance and an ordered path of typed, directed edges with resolution status and use-site evidence. |
+| `read_file` | One-based line numbers, source text and overlapping chunk IDs. Cataloged files come from local Git blobs. Other paths are resolved through the authorized commit’s immutable Git tree. Reads accept regular UTF-8 files up to 2 MB. |
+| `get_pr_diff` | A file and a page of patch lines with old/new line numbers, rename paths and a continuation cursor. Old coordinates refer to the merge base and new coordinates to the head. Old-side chunk IDs are included when the merge base equals the bound base revision. |
+
+Every response is JSON. Success includes `ok: true`, `items` and `truncated`. Search and file results identify their repository and revision. Diffs identify both revisions and the merge base. Failures return `ok: false` and a stable `error.code`. Source paths, queries, snippets, diff text and validation details stay out of tool spans. Langfuse receives the tool name, elapsed time, item count and outcome through the existing export filter.
+
+Responses are capped at 16 KiB of serialized JSON. Search accepts up to 10 results. File reads return up to 80 lines per call and diffs up to 30 patch lines. Long individual lines and excerpts carry a truncation flag. Follow `next_start_line` or `next` to continue paging. A missing index returns `index_unavailable` for that snapshot. GitHub's immutable comparison can supply up to 300 changed files. The tool flags a potentially incomplete file list and identifies files for which GitHub supplied no text patch. [GitHub comparison API](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+
+### Python integration example
+
+Run this inside a signed-in Flask request. The host supplies the numeric GitHub repository ID and PR number. Bind once per review so every tool call sees the same base and head commits. For this lexical search, the head snapshot needs a published lexical index.
+
+```python
+import json
+
+from backend.app import review_tools_for_pr
+from backend.review_tools import definitions
+
+
+FUNCTION_SPECS = definitions()  # Pass these as the model request's tools parameter.
+
+
+def review_example(repo_id, pr_number):
+    tools = review_tools_for_pr(repo_id, pr_number)
+
+    # Example function call as received from a model adapter.
+    call = {
+        "name": "lexical_search",
+        "arguments": '{"revision":"head","query":"createAccountApi","limit":3}',
+    }
+    result = tools.invoke(call["name"], json.loads(call["arguments"]))
+    return result
+```
+
+On success, `result["items"]` contains the matches. Each includes `chunk_id`, `path`, `start_line`, `end_line`, `score` and a source excerpt in `text`. An empty list means the search ran and found no matches. If `result["ok"]` is false, inspect `result["error"]["code"]`. For example, `index_unavailable` means the selected revision needs an index.
+
+Run the tool invocation tests from the project root after installing the backend dependencies.
+
+```sh
+python -m unittest backend.tests.test_review_tools -q
+```
+
+The tests use local fixtures for GitHub and embeddings.
+
+## Manual PR review
+
+In a connected repository, select **Review PR** beside a pull request. The preview checks GitHub access to both commits and shows the spending allowance. Select the authorization checkbox and **Start paid review** to allow OpenAI to receive the description, diffs, search queries and retrieved source for this run. A changed PR requires a fresh preview. Closing the dialog lets the review continue. Reopen it in the same browser tab to see progress and evidence.
+
+The dashboard shows each tool request and its bounded result, inspected files, input plus output tokens, usage cost and elapsed time. Findings cite an inspected changed line range, its commit, and the tool calls that supplied evidence. An incomplete result gives the reason. Missing patches, unread diff pages, an invalid citation, or a reached execution limit prevent a clean verdict. Findings stay in the Tortoise dashboard.
+
+The service module lives in `backend/review_agent/`. Flask owns session authorization and review tickets. The supervisor starts one isolated worker for an approved ticket and enforces its wall-clock deadline. The reusable entry point is `worker.run_review(tools, model, limits, deadline, publish)`. Its LangGraph has a model node, a dispatcher node and a conditional return to the model or termination. The model sees only the five existing tool schemas. The host binds the repository identities, PR and revisions. The progress callback receives the tool record and usage, while model messages stay in worker memory.
+
+The default allowance is 10 model turns, 16 tool calls (including the initial diff), 100,000 total tokens, $0.15 and 180 seconds. Set `TORTOISE_REVIEW_ITERATIONS`, `TORTOISE_REVIEW_TOOL_CALLS`, `TORTOISE_REVIEW_TOKENS`, `TORTOISE_REVIEW_COST_USD` and `TORTOISE_REVIEW_SECONDS` before starting Flask. The host reserves an upper bound before each paid request, then settles reported usage. An interrupted request can leave a displayed unconfirmed amount. Uncached semantic queries share this allowance and also pass the semantic service’s existing repository budget checks. Chat uses the pinned GPT-5.4 mini snapshot and standard pricing. [OpenAI model and pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+
+This first deployment supports one Flask instance and one active review. Tickets and authorized results live in memory, expire after an hour, and clear on restart. The webhook queue runs independently. Langfuse groups the job, graph, model and tool spans and exports counts, latency, costs and outcomes through the existing content filter. The authorized dashboard displays the underlying source evidence.
+
+Run the deterministic workflow tests with `LANGFUSE_TRACING_ENABLED=false python -m unittest backend.tests.test_review_agent`. The tests use mocked models and tools.
