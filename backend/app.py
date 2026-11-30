@@ -22,6 +22,9 @@ from .knowledge.evaluation import evaluate
 from .knowledge.enrichment import Settings
 from .retrieval.lexical.routes import routes as lexical_routes
 from .retrieval.lexical.service import LexicalService
+from .retrieval.relational.indexer import KnowledgeFiles
+from .retrieval.relational.service import RelationalService
+from .retrieval.relational.routes import routes as relational_routes
 from .retrieval.lexical.source import KnowledgeSource
 from .retrieval.semantic.budget import Budget
 from .retrieval.semantic.service import SemanticService
@@ -392,6 +395,8 @@ lexical = LexicalService(KnowledgeSource(knowledge), ingestion.root / "lexical")
 app.register_blueprint(lexical_routes(lexical, lambda repo_id: knowledge_access(repo_id, historical=True)))
 semantic = SemanticService(KnowledgeSource(knowledge), ingestion.root / "semantic", Budget(knowledge), lexical)
 app.register_blueprint(semantic_routes(semantic, lambda repo_id: knowledge_access(repo_id, historical=True)))
+relational = RelationalService(KnowledgeFiles(knowledge), ingestion.root / "relational")
+app.register_blueprint(relational_routes(relational, lambda repo_id: knowledge_access(repo_id, historical=True)))
 
 @app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])
 def repository_knowledge(repo_id):

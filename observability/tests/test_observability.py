@@ -257,6 +257,32 @@ class ObservabilityTests(unittest.TestCase):
             self.assertEqual(spans["knowledge.summarize"].attributes["langfuse.observation.metadata." + key], value)
         self.assertEqual(spans["knowledge.cache"].attributes["langfuse.observation.metadata.cache_hits"],2)
 
+    def test_relational_trace_contains_counts_and_latency_without_code_or_symbol_names(self):
+        from backend.tests.test_relational import Fixture
+        from backend.retrieval.lexical.storage import Scope
+        from backend.retrieval.relational.service import RelationalService
+
+        scope = Scope(37, "a" * 40, "strategy", "profile", "minimal")
+        source = Fixture()
+        source.put("SENSITIVE_module.py", "def SENSITIVE_helper(): pass\ndef SENSITIVE_entry(): return SENSITIVE_helper()\n")
+        with tempfile.TemporaryDirectory() as root:
+            service = RelationalService(source, Path(root))
+            try:
+                service.maintain(scope, "build")
+                found = service.execute(scope, "query", {"query": "SENSITIVE_entry"})
+                service.execute(scope, "query", {"operation": "get_callees", "symbol_id": found["nodes"][0]["id"]})
+                spans = self.spans()
+                for name in ("symbols", "imports", "resolve", "graph", "index", "traverse"):
+                    self.assertIn("retrieval.relational." + name, spans)
+                self.assert_child(spans["retrieval.relational.resolve"], spans["retrieval.relational.graph"])
+                self.assertGreater(spans["retrieval.relational.resolve"].attributes["langfuse.observation.metadata.resolved_count"], 0)
+                self.assertIn("langfuse.observation.metadata.latency_ms", spans["retrieval.relational.traverse"].attributes)
+                with self.assertRaises(ValueError):
+                    service.execute(scope, "query", {"operation": "SENSITIVE_invalid"})
+                self.assertEqual(self.spans()["retrieval.relational.traverse"].status.status_code, trace.StatusCode.ERROR)
+            finally:
+                service.executor.shutdown()
+
     def test_export_filter_and_attribute_mask(self):
         with obs.operation(obs.Operation.GET):
             span = trace.get_current_span()

@@ -21,6 +21,13 @@ _client = None
 
 
 class Operation(str, Enum):
+    REL_REQUEST = "retrieval.relational.request"
+    REL_INDEX = "retrieval.relational.index"
+    REL_SYMBOLS = "retrieval.relational.symbols"
+    REL_IMPORTS = "retrieval.relational.imports"
+    REL_RESOLVE = "retrieval.relational.resolve"
+    REL_GRAPH = "retrieval.relational.graph"
+    REL_TRAVERSE = "retrieval.relational.traverse"
     SEM_REQUEST = "retrieval.semantic.request"
     SEM_ESTIMATE = "retrieval.semantic.estimate"
     SEM_BUILD = "retrieval.semantic.index"
