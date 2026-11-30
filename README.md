@@ -2,7 +2,7 @@
 
 A small React and Flask dashboard for browsing a GitHub repository’s pull requests. Choose a repository, filter its PRs by state, and open a PR on GitHub. The Closed filter includes merged PRs, and each merged row has its own badge.
 
-[Manual PR review](#manual-pr-review) · **Review tools** · [Tool reference](#review-tools) · [Python integration example](#python-integration-example)
+[Manual PR review](#manual-pr-review) · [Single-agent review loop](#single-agent-review-loop) · [Tool reference](#review-tools) · [Python integration example](#python-integration-example)
 
 ## Project layout
 
@@ -281,7 +281,18 @@ In a connected repository, select **Review PR** beside a pull request. The previ
 
 The dashboard shows each tool request and its bounded result, inspected files, input plus output tokens, usage cost and elapsed time. Findings cite an inspected changed line range, its commit, and the tool calls that supplied evidence. An incomplete result gives the reason. Missing patches, unread diff pages, an invalid citation, or a reached execution limit prevent a clean verdict. Findings stay in the Tortoise dashboard.
 
-The service module lives in `backend/review_agent/`. Flask owns session authorization and review tickets. The supervisor starts one isolated worker for an approved ticket and enforces its wall-clock deadline. The reusable entry point is `worker.run_review(tools, model, limits, deadline, publish)`. Its LangGraph has a model node, a dispatcher node and a conditional return to the model or termination. The model sees only the five existing tool schemas. The host binds the repository identities, PR and revisions. The progress callback receives the tool record and usage, while model messages stay in worker memory.
+### Single-agent review loop
+
+After the user approves a review, Flask rechecks the pinned PR and starts one worker. The same model investigates the changes and writes the findings. The LangGraph loop has two nodes, `llm` and `tools`. [Worker implementation](backend/review_agent/worker.py)
+
+1. **Start with the change.** Before the first model turn, the worker calls `get_pr_diff` for the first page. It gives the model that page, the PR title and description, both commit SHAs, and a list of changed files with addition and deletion counts. PR text, source and tool output are treated as untrusted data.
+2. **Choose what to inspect.** At the `llm` node, the model can request another diff page, read a file, search by name or meaning, or follow relationships between symbols. For example, after seeing a change to a function’s return value, it might use `relational_search` to find callers and `read_file` to check how one caller handles that value. The five available tools are described in the [tool reference](#review-tools).
+3. **Return the evidence and repeat.** A tool request routes execution to the `tools` node. The dispatcher validates the arguments, runs the tool against the bound PR, and returns a bounded result with a call ID such as `C2`. Control returns to `llm` with that result in the conversation. If an index is unavailable, the model sees the error and can try another tool.
+4. **Finish and check the report.** When the model returns a structured report, the worker checks each finding’s cited call IDs, file and line range against the observed diff. Added lines use head coordinates and deleted lines use merge-base coordinates. The worker also checks that it read every diff page, that each file’s added and deleted line totals match, and that the file count matches the PR. A fully inspected PR can finish with zero findings. Missing evidence, an unread patch or an exhausted limit produces an **incomplete** result. [Evidence checks](backend/review_agent/evidence.py)
+
+The reusable entry point is `run_review(tools, model, limits, deadline, publish)`. The worker keeps the conversation, changed files, file coverage, tool calls and results, usage, and findings for the run. The `publish` callback sends progress to the dashboard while the conversation stays in worker memory.
+
+### Review limits and observability
 
 The default allowance is 10 model turns, 16 tool calls (including the initial diff), 100,000 total tokens, $0.15 and 180 seconds. Set `TORTOISE_REVIEW_ITERATIONS`, `TORTOISE_REVIEW_TOOL_CALLS`, `TORTOISE_REVIEW_TOKENS`, `TORTOISE_REVIEW_COST_USD` and `TORTOISE_REVIEW_SECONDS` before starting Flask. The host reserves an upper bound before each paid request, then settles reported usage. An interrupted request can leave a displayed unconfirmed amount. Uncached semantic queries share this allowance and also pass the semantic service’s existing repository budget checks. Chat uses the pinned GPT-5.4 mini snapshot and standard pricing. [OpenAI model and pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 
