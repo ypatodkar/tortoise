@@ -12,7 +12,8 @@ from openai import APIConnectionError, APIStatusError
 
 from backend.ingestion import git
 from observability.tracing import Operation, Outcome, operation
-from .enrichment import Description, Provider, RateLimit
+from .context import shared_header
+from .enrichment import Provider, RateLimit, plan_requests, validated_results
 from .storage import Storage
 from .structure import analyze, classify, clean
 
@@ -20,7 +21,7 @@ from .structure import analyze, classify, clean
 class Knowledge:
     def __init__(self, ingestion, provider=Provider):
         self.ingestion = ingestion
-        self.db = Storage(ingestion.catalog)
+        self.db = Storage(ingestion.catalog, self.blob)
         self.provider = provider
         self.jobs = ThreadPoolExecutor(max_workers=2, thread_name_prefix="knowledge")
         self.rate = RateLimit()
@@ -87,6 +88,7 @@ class Knowledge:
                     span.input_tokens = result["estimated_input"]
                     span.output_tokens = result["estimated_output"]
                     span.estimated_cost_usd = result["estimated_cost"]
+                    span.planned_requests = result["estimated_requests"]
                 status = "ready"
                 if action == "enrich" and result["summaries"] < result["chunks"]:
                     status = "partial"
@@ -124,14 +126,13 @@ class Knowledge:
         self.db.save_file(scope, file, lang, status, reason, result)
 
     def enrich(self, scope, config):
+        self.db.prepare_context(scope, config)
         rows = self.db.chunks(scope, config, " ORDER BY f.path,c.start_byte,c.id")
-        pending = {}
         with operation(Operation.CACHE) as cache:
-            for row in rows:
-                if row["summary_status"] != "success":
-                    pending[(row["content_hash"], row["context_hash"])] = row
-            cache.cache_hits, cache.cache_misses = len(rows) - len(pending), len(pending)
-        if not pending:
+            groups, oversized = plan_requests(rows, config)
+            cache.cache_hits = sum(row["summary_status"] == "success" for row in rows)
+            cache.cache_misses = sum(map(len, groups)) + len(oversized)
+        if not groups:
             return
         client = self.provider()
         read = lru_cache(maxsize=8)(self.blob)
@@ -139,59 +140,90 @@ class Knowledge:
             stop = Event()
             with ThreadPoolExecutor(max_workers=config.concurrency) as workers:
                 futures = [
-                    workers.submit(copy_context().run, self.summarize, row, config, client, read, stop)
-                    for row in pending.values()
+                    workers.submit(copy_context().run, self.summarize, group, config, client, read, stop)
+                    for group in groups
                 ]
                 for future in futures:
                     future.result()
         finally:
             client.close()
 
-    def summarize(self, row, config, client, read, stop):
-        if stop.is_set():
-            return
-        with operation(Operation.SUMMARY) as span:
-            source = read(row["repo"], row["blob"])[row["start_byte"] : row["end_byte"]].decode()
-            for retry in range(config.retries + 1):
-                attempt = self.db.reserve(row, config)
-                if attempt is None:
-                    span.outcome = Outcome.REJECTED
-                    return
-                usage = None
-                try:
-                    self.rate.wait(config.rpm)
-                    response = client.generate(config, row["context"], source)
-                    if response.usage:
-                        usage = response.usage.input_tokens, response.usage.output_tokens
-                        span.input_tokens = (span.input_tokens or 0) + usage[0]
-                        span.output_tokens = (span.output_tokens or 0) + usage[1]
-                        span.usage_cost_usd = config.price(span.input_tokens, span.output_tokens)
-                    if response.status != "completed":
-                        raise ValueError("Incomplete response")
-                    desc = Description.model_validate_json(response.output_text)
-                except Exception as exc:
-                    http = getattr(exc, "status_code", 0)
-                    transient = isinstance(exc, APIConnectionError) or (
-                        isinstance(exc, APIStatusError) and (http in (408, 409, 429) or http >= 500)
-                    )
-                    # A network timeout or unmetered response can already have incurred a charge.
-                    uncertain = usage is None and (not http or http == 408 or http >= 500)
-                    reason = f"http_{http}" if http else ("unconfirmed" if uncertain else "invalid_output")
-                    self.db.finish(attempt, row, config, "failed", usage, uncertain=uncertain, reason=reason)
-                    if http in (400, 401, 403, 404) or getattr(exc, "code", None) == "insufficient_quota":
-                        stop.set()
-                        transient = False
-                    if transient and retry < config.retries:
-                        time.sleep(min(2**retry, 8))
-                        continue
-                    span.outcome = Outcome.FAILED
-                    return
-                self.db.finish(
-                    attempt, row, config, "success", usage, desc.model_dump_json(), uncertain=usage is None
-                )
+    def summarize(self, rows, config, client, read, stop, retry=0):
+        while rows and not stop.is_set():
+            blob = read(rows[0]["repo"], rows[0]["blob"])
+            sources = [blob[row["start_byte"]:row["end_byte"]].decode() for row in rows]
+            attempt = self.db.reserve(rows, config)
+            if attempt is None:
+                # A smaller request may still fit the repository's remaining budget.
+                if len(rows) > 1:
+                    middle = len(rows) // 2
+                    self.summarize(rows[:middle], config, client, read, stop, retry)
+                    self.summarize(rows[middle:], config, client, read, stop, retry)
                 return
+            self.rate.wait(config.rpm)
+            if stop.is_set():
+                self.db.finish(attempt, rows, config, {}, "cancelled", None)
+                return
+            if config.context_mode == "additional":
+                # Only the selected excerpts cross the provider boundary.
+                rows = [dict(rows[0], request_header=shared_header(rows, blob)), *rows[1:]]
+            rows, retryable = self.request(attempt, rows, sources, config, client, stop)
+            if not rows or not retryable or retry >= config.retries:
+                return
+            stop.wait(min(2**retry, 8))
+            retry += 1
+
+    def request(self, attempt, rows, sources, config, client, stop):
+        valid, usage = {}, None
+        retryable, uncertain = True, False
+        with operation(Operation.SUMMARY) as span:
+            span.request_count = 1
+            span.group_size = len(rows)
+            try:
+                started = time.monotonic()
+                response = client.generate(config, rows, sources)
+                latency_ms = (time.monotonic() - started) * 1000
+                if response.usage:
+                    usage = response.usage.input_tokens, response.usage.output_tokens
+                    span.input_tokens, span.output_tokens = usage
+                    span.usage_cost_usd = config.price(*usage)
+                uncertain = usage is None
+                valid, invalid = validated_results(
+                    response.output_text, rows, incomplete=response.status == "incomplete"
+                )
+                status = "invalid_output" if invalid or response.status != "completed" else "success"
+                if response.status == "incomplete":
+                    details = getattr(response, "incomplete_details", None)
+                    status = "output_limit" if getattr(details, "reason", None) == "max_output_tokens" else "incomplete_output"
+                elif invalid and valid:
+                    status = "partial_output"
+            except Exception as exc:
+                latency_ms = (time.monotonic() - started) * 1000
+                http = getattr(exc, "status_code", 0)
+                retryable = isinstance(exc, APIConnectionError) or (
+                    isinstance(exc, APIStatusError) and (http in (408, 409, 429) or http >= 500)
+                )
+                uncertain = usage is None and (not http or http == 408 or http >= 500)
+                status = f"http_{http}" if http else "unconfirmed"
+                if http:
+                    span.http_status = http
+                if getattr(exc, "code", None) == "insufficient_quota":
+                    status = "insufficient_quota"
+                if http in (400, 401, 403, 404) or status == "insufficient_quota":
+                    stop.set()
+                    retryable = False
+            if status != "success":
+                span.outcome = Outcome.FAILED
+            pending = [row for row in rows if row["id"] not in valid]
+            span.failed_chunks = len(pending)
+            span.failure_rate = len(pending) / len(rows)
+            self.db.finish(attempt, rows, config, valid, status, usage, uncertain=uncertain, latency_ms=latency_ms)
+            if status == "output_limit" and len(pending) == 1:
+                pending = [dict(pending[0], retry_output_limit=True)]
+            return pending, retryable
 
     def detail(self, scope, config, chunk_id):
+        self.db.prepare_context(scope, config)
         rows = self.db.chunks(scope, config, " AND c.id=?", (chunk_id,))
         if not rows:
             return None
@@ -202,7 +234,7 @@ class Knowledge:
         row.update(
             original=source[start:end].decode(),
             cleaned=clean(source, comments, start, end).decode(),
-            attempts=self.db.attempts(row["id"]),
+            attempts=self.db.attempts(row["id"], config),
             facts=[f for f in facts if f["start_byte"] < end and f["end_byte"] > start],
             description=json.loads(row["description"]) if row["description"] else None,
         )

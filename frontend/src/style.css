@@ -884,15 +884,3 @@ dialog::backdrop {
   .ingestion { flex-wrap: wrap; }
   .ingestion > div { flex-basis: 100%; }
 }
-
-.knowledge { padding: 12px 20px; background: white; border: 1px solid var(--border); border-radius: 10px; margin-top: 8px; }
-.knowledge p, .kb-consent { font-size: .85rem; line-height: 1.5; }
-.kb-layout { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); margin-top: 16px; border-top: 1px solid var(--border); }
-.kb-list, .kb-detail { padding: 12px; max-height: 32rem; overflow: auto; }
-.kb-list > button { display: block; width: 100%; text-align: left; padding: 8px; border: 0; background: white; overflow-wrap: anywhere; }
-.kb-list small { display: block; color: var(--muted); }
-.knowledge button[aria-pressed="true"] { background: #eee9f9; }
-.knowledge nav, .kb-consent { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.knowledge nav button { border: 1px solid var(--border); background: white; border-radius: 5px; padding: 5px 8px; }
-.kb-detail pre { overflow: auto; tab-size: 4; background: #f7f7fa; padding: 12px; }
-@media (max-width: 700px) { .kb-layout { grid-template-columns: 1fr; } .kb-list { max-height: 12rem; } }

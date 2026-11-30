@@ -195,6 +195,7 @@ class ObservabilityTests(unittest.TestCase):
             analyze(b'# SENSITIVE_comment\ndef SENSITIVE_name(): return "SENSITIVE_text"\n', "Python", 500)
             with obs.operation(obs.Operation.SUMMARY) as span:
                 span.input_tokens, span.output_tokens, span.usage_cost_usd = 25, 10, 0.0001
+                span.group_size, span.request_count, span.failed_chunks, span.failure_rate = 8, 1, 2, 0.25
             with obs.operation(obs.Operation.CACHE) as cache:
                 cache.cache_hits, cache.cache_misses = 2, 1
                 trace.get_current_span().set_attribute("langfuse.observation.metadata.input_tokens", "SENSITIVE_secret")
@@ -203,6 +204,9 @@ class ObservabilityTests(unittest.TestCase):
             self.assert_child(spans[name],spans["knowledge.index"])
         self.assert_child(spans["knowledge.preprocess"],spans["knowledge.chunk"])
         self.assertEqual(spans["knowledge.summarize"].attributes["langfuse.observation.metadata.input_tokens"],25)
+        for key, value in {"group_size": 8, "request_count": 1, "failed_chunks": 2, "failure_rate": 0.25,
+                           "usage_cost_usd": 0.0001}.items():
+            self.assertEqual(spans["knowledge.summarize"].attributes["langfuse.observation.metadata." + key], value)
         self.assertEqual(spans["knowledge.cache"].attributes["langfuse.observation.metadata.cache_hits"],2)
 
     def test_export_filter_and_attribute_mask(self):
