@@ -60,6 +60,26 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(child.parent.span_id, parent.context.span_id)
         self.assertEqual(child.context.trace_id, parent.context.trace_id)
 
+    def test_semantic_batches_export_numeric_metrics_without_inputs_or_vectors(self):
+        from types import SimpleNamespace
+        from backend.retrieval.semantic.indexer import generate, Item
+        from backend.retrieval.semantic.provider import Config
+        from backend.retrieval.lexical.storage import Scope
+
+        response = SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[.123456, .765432])],
+                                   usage=SimpleNamespace(prompt_tokens=6))
+        provider = Mock()
+        provider.embed.return_value = response
+        with obs.operation(obs.Operation.SEM_BUILD):
+            generate(Mock(), Mock(), provider, Mock(), Scope(1, "a"*40, "test", "test", "minimal"),
+                     "SENSITIVE_hash", Config.load(dimensions=2), [[Item("key","SENSITIVE_code",6)]], "index")
+        spans = self.spans("0.123456","0.765432")
+        batch = spans["retrieval.semantic.embed"]
+        self.assert_child(batch, spans["retrieval.semantic.index"])
+        self.assertEqual(batch.attributes["langfuse.observation.metadata.input_tokens"],6)
+        self.assertEqual(batch.attributes["langfuse.observation.metadata.group_size"],1)
+        self.assertIn("langfuse.observation.metadata.usage_cost_usd",batch.attributes)
+
     def test_lexical_spans_exclude_queries_source_and_benchmark_labels(self):
         from backend.retrieval.lexical.service import LexicalService
         from backend.retrieval.lexical.storage import Scope

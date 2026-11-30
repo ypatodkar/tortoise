@@ -21,6 +21,13 @@ _client = None
 
 
 class Operation(str, Enum):
+    SEM_REQUEST = "retrieval.semantic.request"
+    SEM_ESTIMATE = "retrieval.semantic.estimate"
+    SEM_BUILD = "retrieval.semantic.index"
+    SEM_BATCH = "retrieval.semantic.embed"
+    SEM_QUERY = "retrieval.semantic.query_embedding"
+    SEM_RANK = "retrieval.semantic.rank"
+    SEM_EVAL = "retrieval.semantic.evaluate"
     LEX_BUILD = "retrieval.lexical.build"
     LEX_UPDATE = "retrieval.lexical.update"
     LEX_SEARCH = "retrieval.lexical.search"
