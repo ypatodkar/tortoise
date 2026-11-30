@@ -283,6 +283,31 @@ class ObservabilityTests(unittest.TestCase):
             finally:
                 service.executor.shutdown()
 
+    def test_review_tools_export_latency_and_outcome_without_arguments_or_source(self):
+        from backend.review_tools import ReviewContext, Revision, ReviewTools
+        from backend.retrieval.lexical.storage import Scope
+        from backend.retrieval.lexical.service import LexicalService
+        from backend.tests.test_lexical import Source, document
+
+        rev = Revision(Scope(24, "a"*40, "strategy", "profile", "minimal"), "SENSITIVE_owner/repo", "f"*40)
+        with tempfile.TemporaryDirectory() as root:
+            lexical = LexicalService(Source([document("SENSITIVE_chunk", "SENSITIVE_code")]), Path(root))
+            try:
+                lexical.maintain(rev.scope, "build")
+                source = Mock()
+                source.read.side_effect = RuntimeError("SENSITIVE_credentials")
+                tools = ReviewTools(ReviewContext(1, rev, rev), lexical, Mock(), Mock(), source)
+                self.assertTrue(tools.invoke("lexical_search", {"query":"SENSITIVE_code"})["ok"])
+                self.assertFalse(tools.invoke("read_file", {"path":"SENSITIVE_path.py"})["ok"])
+            finally:
+                lexical.executor.shutdown()
+        spans = self.spans(rev.scope.sha, rev.tree)
+        search = spans["review.tool.lexical_search"]
+        self.assert_child(spans["retrieval.lexical.search"], search)
+        self.assertEqual(search.attributes["langfuse.observation.metadata.item_count"], 1)
+        self.assertIn("langfuse.observation.metadata.latency_ms", search.attributes)
+        self.assertEqual(spans["review.tool.read_file"].status.status_code, trace.StatusCode.ERROR)
+
     def test_export_filter_and_attribute_mask(self):
         with obs.operation(obs.Operation.GET):
             span = trace.get_current_span()

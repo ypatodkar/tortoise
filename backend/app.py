@@ -24,6 +24,7 @@ from .retrieval.lexical.routes import routes as lexical_routes
 from .retrieval.lexical.service import LexicalService
 from .retrieval.relational.indexer import KnowledgeFiles
 from .retrieval.relational.service import RelationalService
+from .review_tools import bind_pull_request
 from .retrieval.relational.routes import routes as relational_routes
 from .retrieval.lexical.source import KnowledgeSource
 from .retrieval.semantic.budget import Budget
@@ -397,6 +398,22 @@ semantic = SemanticService(KnowledgeSource(knowledge), ingestion.root / "semanti
 app.register_blueprint(semantic_routes(semantic, lambda repo_id: knowledge_access(repo_id, historical=True)))
 relational = RelationalService(KnowledgeFiles(knowledge), ingestion.root / "relational")
 app.register_blueprint(relational_routes(relational, lambda repo_id: knowledge_access(repo_id, historical=True)))
+
+def review_tools_for_pr(repo_id, number, *, approved_embedding_plans=()):
+    """Create a short-lived tool set for the signed-in caller. This is a server-side API."""
+    token = session().get("token")
+    if not token:
+        raise ApiError("Connect GitHub to inspect source.", 401)
+    return bind_pull_request(
+        repo_id, number, get_repository=lambda rid: ingestion_repository(rid, token),
+        github_get=lambda path, **kwargs: github(path, token, **kwargs)[0],
+        knowledge=knowledge, lexical=lexical, semantic=semantic, relational=relational,
+        approved_embedding_plans=approved_embedding_plans,
+    )
+
+
+
+
 
 @app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])
 def repository_knowledge(repo_id):

@@ -21,6 +21,12 @@ _client = None
 
 
 class Operation(str, Enum):
+    TOOL_LEXICAL = "review.tool.lexical_search"
+    TOOL_SEMANTIC = "review.tool.semantic_search"
+    TOOL_RELATIONAL = "review.tool.relational_search"
+    TOOL_FILE = "review.tool.read_file"
+    TOOL_DIFF = "review.tool.get_pr_diff"
+    TOOL_INVALID = "review.tool.invalid"
     REL_REQUEST = "retrieval.relational.request"
     REL_INDEX = "retrieval.relational.index"
     REL_SYMBOLS = "retrieval.relational.symbols"
