@@ -21,6 +21,10 @@ _client = None
 
 
 class Operation(str, Enum):
+    REVIEW_JOB = "review.agent.job"
+    REVIEW_RUN = "review.agent.run"
+    REVIEW_MODEL = "review.agent.model"
+    REVIEW_CONTEXT = "review.agent.context"
     TOOL_LEXICAL = "review.tool.lexical_search"
     TOOL_SEMANTIC = "review.tool.semantic_search"
     TOOL_RELATIONAL = "review.tool.relational_search"
@@ -74,7 +78,7 @@ class Operation(str, Enum):
 
 TRIGGERS = frozenset({
     "initial_load", "repo_switch", "manual_refresh", "filter_change", "sort_change", "pagination", "retry",
-    "unknown",
+    "unknown", "manual_review",
 })
 
 
@@ -224,6 +228,15 @@ def configure():
                               base_url=os.getenv("LANGFUSE_BASE_URL") or None)
     except Exception:
         log.warning("Langfuse initialization failed. Continuing without tracing.")
+
+
+def flush():
+    """Drain observations before a short-lived review process exits."""
+    if _client is not None:
+        try:
+            _client.flush()
+        except Exception:
+            log.warning("Could not flush the tracing buffer.")
 
 
 @contextmanager

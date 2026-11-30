@@ -1,0 +1,62 @@
+dialog:has(.review-panel) {
+  width: min(780px, 95vw);
+  max-height: 90vh;
+  overflow: auto;
+}
+.review-panel {
+  overflow-wrap: anywhere;
+}
+.review-panel h3 {
+  margin: 4px 0;
+  font-size: 1.25rem;
+}
+.review-panel h4 {
+  margin: 20px 0 6px;
+}
+.review-consent {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 14px 0;
+}
+.review-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 12px;
+  padding: 14px;
+  background: #f6f4fa;
+  border-radius: 8px;
+}
+.review-metrics span {
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+.review-metrics b {
+  font-size: 1rem;
+}
+.review-call,
+.review-finding {
+  border: 1px solid #dfdbe8;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.review-call summary {
+  cursor: pointer;
+}
+.review-call small {
+  float: right;
+  color: #595564;
+}
+.review-panel pre {
+  overflow: auto;
+  max-height: 240px;
+  background: #f6f4fa;
+  padding: 10px;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+}
+.review-finding h4 {
+  margin-top: 6px;
+}

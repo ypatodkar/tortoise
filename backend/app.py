@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, redirect, request, send_from_directory
+from flask import Flask, g, has_request_context, jsonify, redirect, request, send_from_directory
 
 from observability.tracing import Operation, Outcome, configure, operation, trace_reference
 from .ingestion.service import Ingestion, Repository
@@ -24,6 +24,8 @@ from .retrieval.lexical.routes import routes as lexical_routes
 from .retrieval.lexical.service import LexicalService
 from .retrieval.relational.indexer import KnowledgeFiles
 from .retrieval.relational.service import RelationalService
+from .review_agent.jobs import ReviewJobs
+from .review_agent.routes import routes as review_routes
 from .review_tools import bind_pull_request
 from .retrieval.relational.routes import routes as relational_routes
 from .retrieval.lexical.source import KnowledgeSource
@@ -132,7 +134,8 @@ def github(path, token, *, params=None):
                                     headers=headers, params=params, timeout=15)
             call.http_status = resp.status_code
             if resp.status_code == 401:
-                sessions.revoke(session_cookie())
+                if has_request_context():
+                    sessions.revoke(session_cookie())
                 raise ApiError("Your GitHub session has expired. Reconnect your account.", 401)
             if resp.status_code in (403, 429):
                 raise ApiError("GitHub limited this request. Check repository access or try again later.", resp.status_code)
@@ -413,6 +416,27 @@ def review_tools_for_pr(repo_id, number, *, approved_embedding_plans=()):
 
 
 
+
+
+def review_access():
+    identity = session()
+    if not identity.get("token"):
+        raise ApiError("Connect GitHub to review a pull request.", 401)
+    if request.method == "POST" and (not dashboard_request() or request.headers.get("Origin", ORIGIN) != ORIGIN):
+        raise ApiError("Invalid request.", 403)
+    return session_digest(session_cookie()), identity["token"], identity.get("user_ref")
+
+
+def review_read_access(context, token):
+    grants = session()["ingestion_access"]
+    for rev in (context.base, context.head):
+        key = ("review", rev.scope.repo, rev.scope.sha)
+        if grants.get(key, 0) <= time.monotonic():
+            github(f"/repos/{rev.name}/git/commits/{rev.scope.sha}", token)
+            grants[key] = time.monotonic() + 30
+
+
+app.register_blueprint(review_routes(ReviewJobs(), review_access, review_tools_for_pr, review_read_access))
 
 
 @app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])

@@ -60,6 +60,25 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(child.parent.span_id, parent.context.span_id)
         self.assertEqual(child.context.trace_id, parent.context.trace_id)
 
+    def test_review_graph_exports_nested_content_free_spans(self):
+        import time
+        from backend.review_agent.worker import run_review
+        from backend.review_agent.budget import Limits
+        from backend.tests.test_review_agent import context, diff, finish
+
+        ctx = context()
+        tools = Mock(context=ctx)
+        tools.source.comparison = ("c"*40, [dict(filename="app.py", status="added", additions=1, deletions=0)])
+        tools.invoke.return_value = diff(ctx)
+        with obs.operation(obs.Operation.REVIEW_JOB) as job:
+            result = run_review(tools, Mock(return_value=finish()), Limits(), time.monotonic()+5,
+                                lambda progress: None, parent=job.trace_context)
+        self.assertEqual(result["status"], "completed")
+        spans = self.spans(ctx.description, "app.py", "return 1 / n")
+        self.assert_child(spans["review.agent.run"], spans["review.agent.job"])
+        self.assert_child(spans["review.agent.model"], spans["review.agent.run"])
+        self.assert_child(spans["review.agent.context"], spans["review.agent.run"])
+
     def test_semantic_batches_export_numeric_metrics_without_inputs_or_vectors(self):
         from types import SimpleNamespace
         from backend.retrieval.semantic.indexer import generate, Item
