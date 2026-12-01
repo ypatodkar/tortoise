@@ -1,0 +1,611 @@
+{
+  "trace": "ea5e9e683a74a54246ca4575073385bd",
+  "manifest": [
+    {
+      "path": "aws/lambda/account-api.cjs",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 0
+    },
+    {
+      "path": "aws/lambda/account-store.cjs",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "aws/lambda/match-store.cjs",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "web/src/lib/auth.js",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "path": "web/src/lib/seen.js",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1
+    }
+  ],
+  "calls": [
+    {
+      "name": "get_pr_diff",
+      "arguments": {
+        "file_index": 0,
+        "line_offset": 0
+      },
+      "id": "C1",
+      "result": {
+        "ok": true,
+        "file_index": 0,
+        "old_path": "aws/lambda/account-api.cjs",
+        "new_path": "aws/lambda/account-api.cjs",
+        "status": "modified",
+        "patch_available": true,
+        "next": {
+          "file_index": 1,
+          "line_offset": 0
+        },
+        "merge_base_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "head": {
+          "repository_id": 1316605821,
+          "commit_sha": "a01cd51264738a88647f06c0a60b1ac8087fd059"
+        },
+        "items": [
+          {
+            "text": "@@ -18,6 +18,7 @@ function createAccountApi({ getDescription, env = process.env }) {",
+            "old_line": null,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "   let pool = null;",
+            "old_line": 18,
+            "new_line": 18,
+            "text_truncated": false
+          },
+          {
+            "text": "   let store = null;",
+            "old_line": 19,
+            "new_line": 19,
+            "text_truncated": false
+          },
+          {
+            "text": "   let accounts = null;",
+            "old_line": 20,
+            "new_line": 20,
+            "text_truncated": false
+          },
+          {
+            "text": "+  // Share a lazily initialized database pool across the account API stores.",
+            "old_line": null,
+            "new_line": 21,
+            "text_truncated": false
+          },
+          {
+            "text": "   const db = () => pool || (pool = poolFromEnv(env));",
+            "old_line": 21,
+            "new_line": 22,
+            "text_truncated": false
+          },
+          {
+            "text": "   const matchStore = () => store || (store = createStore(db()));",
+            "old_line": 22,
+            "new_line": 23,
+            "text_truncated": false
+          },
+          {
+            "text": "   const accountStore = () => accounts || (accounts = createAccountStore(db()));",
+            "old_line": 23,
+            "new_line": 24,
+            "text_truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_pr_diff",
+      "arguments": {
+        "file_index": 1,
+        "line_offset": 0
+      },
+      "id": "C2",
+      "result": {
+        "ok": true,
+        "file_index": 1,
+        "old_path": "aws/lambda/account-store.cjs",
+        "new_path": "aws/lambda/account-store.cjs",
+        "status": "modified",
+        "patch_available": true,
+        "next": {
+          "file_index": 2,
+          "line_offset": 0
+        },
+        "merge_base_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "head": {
+          "repository_id": 1316605821,
+          "commit_sha": "a01cd51264738a88647f06c0a60b1ac8087fd059"
+        },
+        "items": [
+          {
+            "text": "@@ -88,7 +88,7 @@ function createAccountStore(pool) {",
+            "old_line": null,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "          SELECT $1, j, t FROM unnest($2::text[], $3::bigint[]) AS u(j, t)",
+            "old_line": 88,
+            "new_line": 88,
+            "text_truncated": false
+          },
+          {
+            "text": "        ON CONFLICT (account_id, job_id) DO UPDATE SET ts = LEAST(account_seen.ts, EXCLUDED.ts)`,",
+            "old_line": 89,
+            "new_line": 89,
+            "text_truncated": false
+          },
+          {
+            "text": "       [accountId, entries.map((e) => e[0]), entries.map((e) => e[1])]);",
+            "old_line": 90,
+            "new_line": 90,
+            "text_truncated": false
+          },
+          {
+            "text": "-    // Oldest first out, as the browser does, so the table cannot grow without bound.",
+            "old_line": 91,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "+    // Retain the most recent account history within the configured storage cap.",
+            "old_line": null,
+            "new_line": 91,
+            "text_truncated": false
+          },
+          {
+            "text": "     await q(client,",
+            "old_line": 92,
+            "new_line": 92,
+            "text_truncated": false
+          },
+          {
+            "text": "       `DELETE FROM account_seen WHERE account_id = $1 AND job_id IN (",
+            "old_line": 93,
+            "new_line": 93,
+            "text_truncated": false
+          },
+          {
+            "text": "          SELECT job_id FROM account_seen WHERE account_id = $1 ORDER BY ts DESC OFFSET $2)`,",
+            "old_line": 94,
+            "new_line": 94,
+            "text_truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_pr_diff",
+      "arguments": {
+        "file_index": 2,
+        "line_offset": 0
+      },
+      "id": "C3",
+      "result": {
+        "ok": true,
+        "file_index": 2,
+        "old_path": "aws/lambda/match-store.cjs",
+        "new_path": "aws/lambda/match-store.cjs",
+        "status": "modified",
+        "patch_available": true,
+        "next": {
+          "file_index": 3,
+          "line_offset": 0
+        },
+        "merge_base_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "head": {
+          "repository_id": 1316605821,
+          "commit_sha": "a01cd51264738a88647f06c0a60b1ac8087fd059"
+        },
+        "items": [
+          {
+            "text": "@@ -70,7 +70,7 @@ function createStore(pool) {",
+            "old_line": null,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "         \"SELECT id, label, file_name, file_key, created_at FROM resumes WHERE account_id = $1 AND active = 1 ORDER BY created_at DESC\",",
+            "old_line": 70,
+            "new_line": 70,
+            "text_truncated": false
+          },
+          {
+            "text": "         [checkAccount(accountId)]",
+            "old_line": 71,
+            "new_line": 71,
+            "text_truncated": false
+          },
+          {
+            "text": "       );",
+            "old_line": 72,
+            "new_line": 72,
+            "text_truncated": false
+          },
+          {
+            "text": "-      return rows.map((r) => ({ id: r.id, label: r.label, fileName: r.file_name, hasFile: !!r.file_key, createdAt: Number(r.created_at) }));",
+            "old_line": 73,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "+      return rows.map((r) => ({ id: r.id, displayName: r.label, fileName: r.file_name, hasFile: !!r.file_key, createdAt: Number(r.created_at) }));",
+            "old_line": null,
+            "new_line": 73,
+            "text_truncated": false
+          },
+          {
+            "text": "     },",
+            "old_line": 74,
+            "new_line": 74,
+            "text_truncated": false
+          },
+          {
+            "text": " ",
+            "old_line": 75,
+            "new_line": 75,
+            "text_truncated": false
+          },
+          {
+            "text": "     /** A fresh resume id, for a caller that has to store the file before the row. */",
+            "old_line": 76,
+            "new_line": 76,
+            "text_truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_pr_diff",
+      "arguments": {
+        "file_index": 3,
+        "line_offset": 0
+      },
+      "id": "C4",
+      "result": {
+        "ok": true,
+        "file_index": 3,
+        "old_path": "web/src/lib/auth.js",
+        "new_path": "web/src/lib/auth.js",
+        "status": "modified",
+        "patch_available": true,
+        "next": {
+          "file_index": 4,
+          "line_offset": 0
+        },
+        "merge_base_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "head": {
+          "repository_id": 1316605821,
+          "commit_sha": "a01cd51264738a88647f06c0a60b1ac8087fd059"
+        },
+        "items": [
+          {
+            "text": "@@ -161,7 +161,7 @@ if (typeof window !== \"undefined\") {",
+            "old_line": null,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "       const seen = seenBatch;",
+            "old_line": 161,
+            "new_line": 161,
+            "text_truncated": false
+          },
+          {
+            "text": "       seenBatch = {};",
+            "old_line": 162,
+            "new_line": 162,
+            "text_truncated": false
+          },
+          {
+            "text": "       call(\"/sync/seen\", json(\"POST\", { seen })).catch(() => { /* the next page load reconciles */ });",
+            "old_line": 163,
+            "new_line": 163,
+            "text_truncated": false
+          },
+          {
+            "text": "-    }, 1500);",
+            "old_line": 164,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "+    }, 1000);",
+            "old_line": null,
+            "new_line": 164,
+            "text_truncated": false
+          },
+          {
+            "text": "   });",
+            "old_line": 165,
+            "new_line": 165,
+            "text_truncated": false
+          },
+          {
+            "text": " ",
+            "old_line": 166,
+            "new_line": 166,
+            "text_truncated": false
+          },
+          {
+            "text": "   let savedTimer = null;",
+            "old_line": 167,
+            "new_line": 167,
+            "text_truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_pr_diff",
+      "arguments": {
+        "file_index": 4,
+        "line_offset": 0
+      },
+      "id": "C5",
+      "result": {
+        "ok": true,
+        "file_index": 4,
+        "old_path": "web/src/lib/seen.js",
+        "new_path": "web/src/lib/seen.js",
+        "status": "modified",
+        "patch_available": true,
+        "next": null,
+        "merge_base_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "head": {
+          "repository_id": 1316605821,
+          "commit_sha": "a01cd51264738a88647f06c0a60b1ac8087fd059"
+        },
+        "items": [
+          {
+            "text": "@@ -48,7 +48,7 @@ export const seenStore = {",
+            "old_line": null,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "     const ts = Date.now();",
+            "old_line": 48,
+            "new_line": 48,
+            "text_truncated": false
+          },
+          {
+            "text": "     save({ ...snapshot, [id]: ts });",
+            "old_line": 49,
+            "new_line": 49,
+            "text_truncated": false
+          },
+          {
+            "text": "     // lib/auth.js listens and copies it to a signed-in account.",
+            "old_line": 50,
+            "new_line": 50,
+            "text_truncated": false
+          },
+          {
+            "text": "-    try { dispatchEvent(new CustomEvent(\"seen-change\", { detail: { id, ts } })); } catch { /* no DOM */ }",
+            "old_line": 51,
+            "new_line": null,
+            "text_truncated": false
+          },
+          {
+            "text": "+    try { dispatchEvent(new CustomEvent(\"job-opened\", { detail: { id, ts } })); } catch { /* no DOM */ }",
+            "old_line": null,
+            "new_line": 51,
+            "text_truncated": false
+          },
+          {
+            "text": "     return true;",
+            "old_line": 52,
+            "new_line": 52,
+            "text_truncated": false
+          },
+          {
+            "text": "   },",
+            "old_line": 53,
+            "new_line": 53,
+            "text_truncated": false
+          },
+          {
+            "text": "   /** Add an account's history, keeping the earliest time each role was opened. */",
+            "old_line": 54,
+            "new_line": 54,
+            "text_truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "lexical_search",
+      "arguments": {
+        "revision": "base",
+        "query": "seen-change",
+        "limit": 5,
+        "exact": true
+      },
+      "id": "C6",
+      "result": {
+        "ok": true,
+        "revision": "base",
+        "commit_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "items": [
+          {
+            "chunk_id": "bafa378b96fc850a9d86755d410e93cfb7b0016985d76bb473cdea51dd048b86",
+            "path": "web/src/lib/auth.js",
+            "start_line": 150,
+            "end_line": 185
+          },
+          {
+            "chunk_id": "fc9767adcfc72d359897e99cd1c6a9097dcac91e335ed048204fde99a10adb3f",
+            "path": "web/src/lib/seen.js",
+            "start_line": 45,
+            "end_line": 53
+          },
+          {
+            "chunk_id": "c146cb23d026f7b4c308ea26694ff5b7a0d541317e90afdaf676c0042151e465",
+            "path": "web/src/lib/seen.js",
+            "start_line": 41,
+            "end_line": 67
+          }
+        ]
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": {
+        "revision": "head",
+        "path": "web/src/lib/auth.js",
+        "start_line": 152,
+        "line_count": 15
+      },
+      "id": "C7",
+      "result": {
+        "ok": true,
+        "revision": "head",
+        "commit_sha": "a01cd51264738a88647f06c0a60b1ac8087fd059",
+        "path": "web/src/lib/auth.js",
+        "items": [
+          {
+            "line": 152
+          },
+          {
+            "line": 153
+          },
+          {
+            "line": 154
+          },
+          {
+            "line": 155
+          },
+          {
+            "line": 156
+          },
+          {
+            "line": 157
+          },
+          {
+            "line": 158
+          },
+          {
+            "line": 159
+          },
+          {
+            "line": 160
+          },
+          {
+            "line": 161
+          },
+          {
+            "line": 162
+          },
+          {
+            "line": 163
+          },
+          {
+            "line": 164
+          },
+          {
+            "line": 165
+          },
+          {
+            "line": 166
+          }
+        ]
+      }
+    },
+    {
+      "name": "lexical_search",
+      "arguments": {
+        "revision": "base",
+        "query": "r.label",
+        "limit": 8,
+        "exact": true
+      },
+      "id": "C8",
+      "result": {
+        "ok": true,
+        "revision": "base",
+        "commit_sha": "3518aa6678396c4073043352614e56763faa2730",
+        "items": [
+          {
+            "chunk_id": "d2249672d13400e65a2fe292588c59cf8e489dc23730446c30d4ce7eebb458d1",
+            "path": "web/src/components/ResumeMatch.jsx",
+            "start_line": 105,
+            "end_line": 157
+          },
+          {
+            "chunk_id": "cb2b7a9a6977a945c63948d9ab1d6c03751f7f5c90776e4730ac1b9de6256163",
+            "path": "aws/lambda/match-store.cjs",
+            "start_line": 68,
+            "end_line": 74
+          },
+          {
+            "chunk_id": "cfd4a8a7134bdd16d93335b968205df5ebb69d904fda26f48e4b0f076bda5fa8",
+            "path": "scraper/match.js",
+            "start_line": 185,
+            "end_line": 202
+          },
+          {
+            "chunk_id": "8562d587b324d366baac02f620b989bc7d46f3307c129636f60b314c62e0d554",
+            "path": "web/src/components/ResumeMatch.jsx",
+            "start_line": 366,
+            "end_line": 379
+          },
+          {
+            "chunk_id": "90f22be3c752cf7214cff42a6950ac8a7f57ce9fc89fdc7de6b950074af7f7e4",
+            "path": "aws/lambda/match-store.cjs",
+            "start_line": 56,
+            "end_line": 153
+          },
+          {
+            "chunk_id": "234e8def5d9f6b517eac37562ac1b97b4573f3f9694dab4519f2cd9491578f07",
+            "path": "web/src/components/Filters.jsx",
+            "start_line": 157,
+            "end_line": 254
+          },
+          {
+            "chunk_id": "90a53805daed719f4a0b57329995db12172a8cadbcc320fa0f1c26559fb00b1e",
+            "path": "web/src/components/ResumeMatch.jsx",
+            "start_line": 350,
+            "end_line": 465
+          }
+        ]
+      }
+    }
+  ],
+  "final_message": {
+    "role": "assistant",
+    "content": "{\"assessments\": [{\"file_index\": 0, \"stage\": \"reviewed\", \"evidence_ids\": [\"C1\"], \"assessment\": \"The pool change adds a comment only; it does not change initialization or sharing behavior.\"}, {\"file_index\": 1, \"stage\": \"reviewed\", \"evidence_ids\": [\"C2\"], \"assessment\": \"The retention change rewords a comment without changing which records are retained.\"}, {\"file_index\": 2, \"stage\": \"reviewed\", \"evidence_ids\": [\"C3\", \"C8\"], \"assessment\": \"The resume list now returns displayName instead of label, but the unchanged removal confirmation still reads label.\"}, {\"file_index\": 3, \"stage\": \"reviewed\", \"evidence_ids\": [\"C4\", \"C7\", \"C5\"], \"assessment\": \"The debounce decreases from 1.5 seconds to 1 second. The listener still expects seen-change, so the producer rename prevents the timer from being scheduled; that regression is reported on the producer.\"}, {\"file_index\": 4, \"stage\": \"reviewed\", \"evidence_ids\": [\"C5\", \"C7\"], \"assessment\": \"The renamed event no longer reaches the account activity sync listener.\"}], \"complete\": true, \"reason\": \"Reviewed all five assigned diffs and verified two regressions against their consumers.\", \"findings\": [{\"path\": \"aws/lambda/match-store.cjs\", \"revision\": \"head\", \"start_line\": 73, \"end_line\": 73, \"severity\": \"medium\", \"issue\": \"The resume list drops the label field that the removal confirmation still reads.\", \"impact\": \"When a user tries to remove a resume loaded from the list, the confirmation displays \u201cundefined\u201d instead of the resume name, making it harder to verify which resume will be deleted.\", \"suggested_fix\": \"Keep returning label, or return both fields until the frontend has migrated to displayName.\", \"evidence_ids\": [\"C3\", \"C8\"]}, {\"path\": \"web/src/lib/seen.js\", \"revision\": \"head\", \"start_line\": 51, \"end_line\": 51, \"severity\": \"medium\", \"issue\": \"The job-open event was renamed to job-opened, but account sync still listens for seen-change.\", \"impact\": \"When a signed-in user opens a job, the sync handler does not queue it or schedule the POST to /sync/seen, so the activity does not reach the account through the normal background sync.\", \"suggested_fix\": \"Keep dispatching seen-change, or rename the listener and any other consumers in the same change.\", \"evidence_ids\": [\"C5\", \"C7\"]}]}"
+  },
+  "presented_diff_ids": [
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C5"
+  ],
+  "presented_evidence_ids": [
+    "C1",
+    "C2",
+    "C3",
+    "C4",
+    "C5",
+    "C6",
+    "C7",
+    "C8"
+  ]
+}

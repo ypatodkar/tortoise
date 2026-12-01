@@ -5,6 +5,7 @@ from flask import Blueprint, jsonify, request
 from pydantic import ValidationError
 from .budget import Limits
 from .jobs import JobError
+from .presentation import report_view
 
 
 def routes(jobs, access, bind, authorize_read):
@@ -33,7 +34,7 @@ def routes(jobs, access, bind, authorize_read):
                 "Check the review limits configured on the server.", 503
             ) from None
         ctx = current_context(repo, number)
-        return jsonify(jobs.prepare(owner, ctx, limits)), 201
+        return jsonify(report_view(jobs.prepare(owner, ctx, limits))), 201
 
     @bp.route(path + "/<key>", methods=["GET", "POST"])
     def ticket(repo, number, key):
@@ -41,7 +42,7 @@ def routes(jobs, access, bind, authorize_read):
         t = jobs.lookup(key, owner, repo, number)
         if request.method == "GET":
             authorize_read(t.context, token)
-            return jsonify(jobs.snapshot(t))
+            return jsonify(report_view(jobs.snapshot(t)))
         body = request.get_json(silent=True)
         expected = dict(
             authorize_openai=True,
@@ -49,8 +50,15 @@ def routes(jobs, access, bind, authorize_read):
             head=t.context.head.scope.sha,
             limits=t.limits.model_dump(),
         )
+        capture_content = isinstance(body, dict) and body.get("authorize_trace_content") is True
+        if capture_content and t.view.get("content_capture_available"):
+            expected["authorize_trace_content"] = True
+        uses_voyage = "voyage" in t.view["embedding_providers"]
+        if uses_voyage:
+            expected["authorize_voyage"] = True
         if (
             not isinstance(body, dict)
+            or (uses_voyage and body.get("authorize_voyage") is not True)
             or body != expected
             or body.get("authorize_openai") is not True
         ):
@@ -67,6 +75,6 @@ def routes(jobs, access, bind, authorize_read):
                 )
         else:
             authorize_read(t.context, token)
-        return jsonify(jobs.start(t, token, user_ref)), 202
+        return jsonify(report_view(jobs.start(t, token, user_ref, capture_content=capture_content))), 202
 
     return bp

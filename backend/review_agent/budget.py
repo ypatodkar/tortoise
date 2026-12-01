@@ -32,12 +32,32 @@ class StopReview(Exception):
     pass
 
 
+class FinalTurn(StopReview):
+    """Investigation must yield its remaining allowance to reporting."""
+
+
 class Budget:
     def __init__(self, limits, deadline, notify):
         self.limits, self.deadline, self.notify = limits, deadline, notify
         self.input = self.output = self.held_tokens = 0
         self.cost = self.held_cost = Decimal(0)
         self.blocked = None
+        self.final = False
+        self.protected_tokens = 0
+        self.protected_usd = Decimal(0)
+        self.tools_available = None
+        self.metrics = {}
+        self.report_seconds = 0.0
+        self.previous_context = set()
+
+    def protect_report(self, tokens, cost):
+        self.protected_tokens = tokens
+        self.protected_usd = Decimal(str(cost))
+
+    def release_report(self):
+        self.final = True
+        self.blocked = None
+        self.protect_report(0, 0)
 
     def remaining_time(self):
         left = self.deadline - time.monotonic()
@@ -48,9 +68,14 @@ class Budget:
     def reserve(self, tokens, usd):
         self.remaining_time()
         cost = Decimal(str(usd))
-        if self.input + self.output + self.held_tokens + tokens > self.limits.tokens:
+        if (
+            self.input + self.output + self.held_tokens + self.protected_tokens + tokens
+            > self.limits.tokens
+        ):
             self.blocked = "Review token limit reached."
-        elif self.cost + self.held_cost + cost > Decimal(str(self.limits.cost_usd)):
+        elif self.cost + self.held_cost + self.protected_usd + cost > Decimal(
+            str(self.limits.cost_usd)
+        ):
             self.blocked = "Review cost limit reached."
         if self.blocked:
             raise ToolError("budget_exhausted", self.blocked)
@@ -75,6 +100,8 @@ class Budget:
 
     def snapshot(self):
         return dict(
+            final_reserved_tokens=self.protected_tokens,
+            final_reserved_usd=float(self.protected_usd),
             input_tokens=self.input,
             output_tokens=self.output,
             cost_usd=float(self.cost),

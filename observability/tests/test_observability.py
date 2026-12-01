@@ -78,8 +78,135 @@ class ObservabilityTests(unittest.TestCase):
         self.assert_child(spans["review.agent.run"], spans["review.agent.job"])
         self.assert_child(spans["review.agent.model"], spans["review.agent.run"])
         self.assert_child(spans["review.agent.context"], spans["review.agent.run"])
+        action = spans["review.agent.tool_call"]
+        self.assert_child(action, spans["review.agent.context"])
+        prefix = "langfuse.observation.metadata."
+        self.assertEqual(action.attributes[prefix + "tool_name"], "get_pr_diff")
+        self.assertEqual(action.attributes[prefix + "redundant_calls"], 0)
+        self.assertEqual(spans["review.agent.model"].attributes[prefix + "phase"], "investigation")
+
+    def test_file_evaluator_explains_rejection_and_correction_after_export(self):
+        import json
+        from backend.tests.test_assessment_replay import recording, replay
+
+        def corrupt(report):
+            report["assessments"][2]["evidence_ids"] += ["C99", "SENSITIVE_FAKE_ID"]
+        correct = json.loads(recording()["final_message"]["content"])["assessments"][2]
+        correction = dict(role="assistant", content=json.dumps(dict(assessments=[correct],
+                          complete=True, findings=[], reason="")))
+        result, _ = replay(alter=corrupt, correction=correction)
+        self.assertEqual(result["status"], "completed")
+        self.spans()
+        rows = self.exporter.get_finished_spans()
+        validators = [s for s in rows if s.name == obs.Operation.REVIEW_ASSESSMENT.value]
+        self.assertEqual(len(validators), 6)
+        p = "langfuse.observation."
+        m = p+"metadata."
+        bad, = [s for s in validators if s.attributes.get(m+"error_code")]
+        a = bad.attributes
+        self.assertEqual((a[p+"type"], a[p+"level"]), ("evaluator","WARNING"))
+        self.assertIn("citation", a[p+"status_message"])
+        self.assertEqual((a[m+"file_index"],a[m+"iteration"],a[m+"error_code"]), (2,4,"invalid_evidence_id"))
+        self.assertEqual(json.loads(a[m+"expected_diff_ids"]), ["C3"])
+        self.assertEqual(json.loads(a[m+"accepted_evidence_ids"]), ["C3","C8"])
+        self.assertEqual(json.loads(a[m+"rejected_evidence_ids"]), ["C99","[invalid ID]"])
+        self.assertEqual(a[m+"recoverable"], True)
+        repair, = [s for s in rows if s.name == obs.Operation.REVIEW_REPAIR.value]
+        self.assertEqual(repair.attributes[m+"recovery_outcome"], "completed")
+
+    def test_exception_diagnostics_keep_credentials_out_of_frames_and_messages(self):
+        from backend.tests.test_review_agent import context
+        from observability import review_capture as capture
+        import json
+        for consent in (False, True):
+            with patch.dict(os.environ, TORTOISE_TRACE_DEV_CONTENT="true", TORTOISE_TRACE_CONTENT_REPO_IDS="8,9", OPENAI_API_KEY="SENSITIVE_KEY"):
+                with capture.permission(context(), consent), self.assertRaises(ValueError):
+                    with obs.operation(obs.Operation.REVIEW_ACTION):
+                        raise ValueError("Rejected SENSITIVE_KEY")
+        self.sdk.flush()
+        rows = self.exporter.get_finished_spans()
+        self.assertEqual(len(rows), 2)
+        m = "langfuse.observation.metadata."
+        for r in rows:
+            self.assertNotIn("SENSITIVE_KEY", r.to_json())
+            self.assertEqual(r.attributes[m+"exception_type"], "ValueError")
+            self.assertTrue(json.loads(r.attributes[m+"exception_stack"]))
+            self.assertEqual(r.attributes["langfuse.observation.level"], "ERROR")
+        self.assertNotIn("Rejected", rows[0].attributes[m+"exception_message"])
+        self.assertIn("[REDACTED]", rows[1].attributes[m+"exception_message"])
+
+    def test_native_review_fields_are_authorized_before_export(self):
+        import json
+        from observability import review_capture as capture
+        from backend.tests.test_review_agent import context
+        ctx = context()
+        prom = "Inspect the public pagination function"
+        prefix = "langfuse.observation."
+        with patch.dict(os.environ, TORTOISE_TRACE_DEV_CONTENT="true", TORTOISE_TRACE_CONTENT_REPO_IDS="8,9",
+                        OPENAI_API_KEY="synthetic-secret-value"):
+            with capture.permission(ctx, True), obs.operation(obs.Operation.REVIEW_MODEL) as span:
+                capture.model_request(dict(model="test-model", input=[dict(role="user",content=prom),
+                     dict(type="reasoning",encrypted_content="HIDDEN_THOUGHT")],
+                     service_tier="default", reasoning={"effort":"low"}, tools=[]), 100)
+                span.input_tokens, span.cached_tokens, span.output_tokens = 15, 5, 2
+                span.usage_cost_usd = .01
+                span.content("output", {"role":"assistant","content":"synthetic-secret-value",
+                                         "vector":[12345.678]*32,"cookie":"confidential"})
+                trace.get_current_span().set_attribute(prefix+"input","forged-input")
+            for repos, consent in (("8",True), ("8,9",False)):
+                with patch.dict(os.environ,TORTOISE_TRACE_CONTENT_REPO_IDS=repos), capture.permission(ctx,consent):
+                    with obs.operation(obs.Operation.REVIEW_MODEL) as span:
+                        span.content("input",prom)
+            self.sdk.flush()
+        rows = self.exporter.get_finished_spans()
+        self.assertEqual(len(rows),3)
+        a = rows[0].attributes
+        self.assertEqual(a[prefix+"type"],"generation")
+        self.assertEqual(json.loads(a[prefix+"usage_details"]),dict(input=10,cache_read_input_tokens=5,output=2,total=17))
+        self.assertEqual(json.loads(a[prefix+"input"]),[{"role":"user","content":prom}])
+        self.assertEqual(json.loads(a[prefix+"cost_details"]),{"total":.01})
+        for text in ("synthetic-secret-value","HIDDEN_THOUGHT","12345.678","confidential","forged-input",capture.ENVELOPE):
+            self.assertNotIn(text,rows[0].to_json())
+        for r in rows[1:]:
+            self.assertNotIn(prefix+"input",r.attributes)
+
+    def test_review_content_scrubs_nested_credentials_and_key_material(self):
+        import json
+        from observability.review_capture import clean
+        raw = [{"content":json.dumps({"path":"src/file.py","items":[{"text":"password = 'sensitive-value'"}]})},
+               {"path":"config/.env.production","text":"another-sensitive-value"},
+               {"authorization":"secret","text":"https://john:private@host.test"}]
+        output = json.dumps(clean(raw))
+        for secret in ("sensitive-value","john:private","config/.env.production"):
+            self.assertNotIn(secret, output)
+        self.assertNotIn("MATERIAL",str(clean({"items":[{"text":"-----BEGIN PRIVATE KEY-----"},{"text":"MATERIAL"}]})))
+        self.assertNotIn("multiline-value", str(clean({"items": [
+            {"text": "+const password ="}, {"text": "+  'multiline-value'"}
+        ]})))
+
+    def test_visible_response_survives_an_incomplete_provider_turn(self):
+        import json
+        from types import SimpleNamespace
+        from observability import review_capture as capture
+        from backend.tests.test_review_agent import context
+
+        response = SimpleNamespace(output_text="Partial report", output=[
+            SimpleNamespace(type="reasoning", summary="hidden"),
+            SimpleNamespace(type="function_call", call_id="call_example", name="read_file", arguments="{}")
+        ])
+        with patch.dict(os.environ, TORTOISE_TRACE_DEV_CONTENT="true", TORTOISE_TRACE_CONTENT_REPO_IDS="8,9"):
+            with capture.permission(context(), True), obs.operation(obs.Operation.REVIEW_MODEL) as span:
+                capture.model_response(response)
+                span.outcome = obs.Outcome.FAILED
+        self.sdk.flush()
+        row, = self.exporter.get_finished_spans()
+        output = json.loads(row.attributes["langfuse.observation.output"])
+        self.assertEqual(output["content"], "Partial report")
+        self.assertEqual(output["tool_calls"][0]["id"], "call_example")
+        self.assertNotIn("hidden", row.to_json())
 
     def test_semantic_batches_export_numeric_metrics_without_inputs_or_vectors(self):
+        import json
         from types import SimpleNamespace
         from backend.retrieval.semantic.indexer import generate, Item
         from backend.retrieval.semantic.provider import Config
@@ -91,13 +218,53 @@ class ObservabilityTests(unittest.TestCase):
         provider.embed.return_value = response
         with obs.operation(obs.Operation.SEM_BUILD):
             generate(Mock(), Mock(), provider, Mock(), Scope(1, "a"*40, "test", "test", "minimal"),
-                     "SENSITIVE_hash", Config.load(dimensions=2), [[Item("key","SENSITIVE_code",6)]], "index")
+                     "SENSITIVE_hash", Config.load("text-embedding-3-small", dimensions=2), [[Item("key","SENSITIVE_code",6)]], "index")
         spans = self.spans("0.123456","0.765432")
         batch = spans["retrieval.semantic.embed"]
         self.assert_child(batch, spans["retrieval.semantic.index"])
+        self.assertEqual(batch.attributes["langfuse.observation.type"], "embedding")
+        self.assertEqual(batch.attributes["langfuse.observation.model.name"], "text-embedding-3-small")
+        self.assertEqual(json.loads(batch.attributes["langfuse.observation.usage_details"])["input"], 6)
         self.assertEqual(batch.attributes["langfuse.observation.metadata.input_tokens"],6)
         self.assertEqual(batch.attributes["langfuse.observation.metadata.group_size"],1)
         self.assertIn("langfuse.observation.metadata.usage_cost_usd",batch.attributes)
+
+    def test_authorized_retrievers_export_scores_and_traversed_edges(self):
+        import json
+        from backend.tests.test_review_tools import ToolTests, HEAD
+        from observability.review_capture import permission
+
+        fixture = ToolTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.graph_source.put("a.py", "def entry(): helper()\ndef helper(): return 2\n")
+        fixture.rel.maintain(fixture.ctx.head.scope, "build")
+        fixture.sem.status.return_value = {"publication": {"chunks": 1}}
+        fixture.sem.preview.return_value = dict(plan="cached", cache_misses=0)
+        fixture.sem.execute_queries.return_value = dict(cache_hit=True, results=[
+            dict(repo=11, sha=HEAD, chunk_id="example", path="a.py", start_line=2,
+                 end_line=2, symbol="helper", original="return 2", score=0.8)
+        ])
+        with patch.dict(os.environ, TORTOISE_TRACE_DEV_CONTENT="true", TORTOISE_TRACE_CONTENT_REPO_IDS="10,11"), permission(fixture.ctx, True):
+            with obs.operation(obs.Operation.REVIEW_ACTION):
+                node = fixture.invoke("relational_search", operation="find_symbol", query="entry")["items"][0]
+                self.assertTrue(fixture.invoke("relational_search", operation="get_callees", symbol_id=node["id"], depth=2)["ok"])
+                self.assertTrue(fixture.invoke("semantic_search", query="helper")["ok"])
+        self.sdk.flush()
+        rows = {s.name: s for s in self.exporter.get_finished_spans()}
+        prefix = "langfuse.observation."
+        semantic = rows["review.tool.semantic_search"]
+        graph = rows["review.tool.relational_search"]
+        for span in (semantic, graph):
+            self.assertEqual(span.attributes[prefix+"type"], "retriever")
+            self.assert_child(span, rows["review.agent.tool_call"])
+        self.assertEqual(json.loads(semantic.attributes[prefix+"input"])["query"], "helper")
+        hit = json.loads(semantic.attributes[prefix+"output"])["items"][0]
+        self.assertEqual((hit["chunk_id"], hit["score"]), ("example", 0.8))
+        self.assertEqual(semantic.attributes[prefix+"metadata.cache_hits"], 1)
+        self.assertEqual(json.loads(graph.attributes[prefix+"input"])["depth"], 2)
+        path = json.loads(graph.attributes[prefix+"output"])["items"][0]["relationship_path"]
+        self.assertEqual(path[0]["evidence"], "helper")
 
     def test_lexical_spans_exclude_queries_source_and_benchmark_labels(self):
         from backend.retrieval.lexical.service import LexicalService
