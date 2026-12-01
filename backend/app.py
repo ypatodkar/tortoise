@@ -411,7 +411,7 @@ def review_tools_for_pr(repo_id, number, *, approved_embedding_plans=()):
         repo_id, number, get_repository=lambda rid: ingestion_repository(rid, token),
         github_get=lambda path, **kwargs: github(path, token, **kwargs)[0],
         knowledge=knowledge, lexical=lexical, semantic=semantic, relational=relational,
-        approved_embedding_plans=approved_embedding_plans,
+        approved_embedding_plans=approved_embedding_plans, discover_publications=True,
     )
 
 

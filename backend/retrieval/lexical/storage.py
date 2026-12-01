@@ -56,6 +56,7 @@ class Storage:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with connection(self.control) as db:
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE IF NOT EXISTS published_scopes(scope TEXT PRIMARY KEY, identity TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS jobs (
                 scope TEXT PRIMARY KEY, state TEXT, processed INTEGER, total INTEGER, error TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS benchmarks (
@@ -67,6 +68,10 @@ class Storage:
 
     def job(self, scope, state, done=0, total=0, error=None):
         with connection(self.control) as db:
+            if state == "ready":
+                db.execute("INSERT OR REPLACE INTO published_scopes VALUES (?,?)", (scope.key, json.dumps(asdict(scope))))
+            elif state == "absent":
+                db.execute("DELETE FROM published_scopes WHERE scope=?", (scope.key,))
             db.execute(
                 "INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?)", (scope.key, state, done, total, error)
             )

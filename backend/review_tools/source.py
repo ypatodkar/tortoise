@@ -38,6 +38,26 @@ class ReviewSource:
             ).fetchall()
         return dict(chunk_ids=[r[0] for r in rows[:16]], chunk_ids_truncated=len(rows) > 16)
 
+    def directory(self, rev, directory, offset):
+        # Walk exact tree entries from the authorized commit, including for fork heads.
+        tree = rev.tree
+        root = f"/repos/{rev.name}/git/trees/"
+        for part in [*(directory.split("/") if directory else ()), None]:
+            data = self.get(root + tree)
+            if data["sha"] != tree:
+                raise ValueError("Unexpected tree")
+            if part is None:
+                break
+            entry = next((e for e in data["tree"] if e["path"] == part and e["type"] == "tree"), None)
+            if not entry:
+                raise ToolError("directory_unavailable", "Directory is absent or unavailable at this revision.")
+            tree = object_id(entry["sha"])
+        entries = sorted((e for e in data["tree"] if e["mode"] in ("040000","100644","100755")),
+                         key=lambda e:e["path"])
+        prefix = directory + "/" if directory else ""
+        return [dict(path=prefix+e["path"],kind="directory" if e["type"]=="tree" else "file")
+                for e in entries[offset:offset+20]],len(entries),bool(data.get("truncated"))
+
     def read(self, rev, path):
         self.kb.initialize()
         with self.kb.db.catalog.connection() as db:

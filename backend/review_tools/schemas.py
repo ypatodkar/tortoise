@@ -31,7 +31,7 @@ class Search(SnapshotArgs):
 
 
 class Lexical(Search):
-    exact: bool = Field(default=False, description="Match a complete identifier or qualified component.")
+    exact: bool = Field(default=False, description="Match a complete identifier, qualified component or punctuation-bearing literal containing a word.")
 
 
 class Relational(SnapshotArgs):
@@ -100,3 +100,13 @@ class Diff(Arguments):
         le=2_000_000,
         description="Zero-based patch line cursor; use next from the previous page.",
     )
+
+
+class Directory(SnapshotArgs):
+    directory: str = Field(default="", max_length=1024, description="Repository-relative directory. Empty lists the root.")
+    offset: int = Field(default=0, ge=0, le=100000)
+
+    @field_validator("directory")
+    @classmethod
+    def relative_directory(cls, value):
+        return FileRead.relative_path(value) if value else ""

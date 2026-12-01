@@ -98,6 +98,17 @@ class LexicalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.search("x", weights={"path": float("nan")})
 
+    def test_exact_event_literal_verifies_punctuation_and_boundaries(self):
+        self.source.docs = [
+            document("literal", 'emit("worker-ready")'),
+            document("parts", 'emit("worker ready")'),
+            document("prefix", 'emit("myworker-readyNext")'),
+        ]
+        self.s.maintain(self.scope, "build")
+        for tokenizer in ("code", "standard"):
+            results = self.search("worker-ready", "A", exact=True, tokenizer=tokenizer)
+            self.assertEqual([r["chunk_id"] for r in results], ["literal"])
+
     def test_independent_fields_corpora_weights_and_ranking(self):
         self.s.maintain(self.scope, "build")
         self.assertEqual(self.search("ancient", "B"), [])

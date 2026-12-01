@@ -16,6 +16,9 @@ class Revision:
     scope: Scope
     name: str
     tree: str
+    publications: tuple[tuple[str, Scope], ...] | None = None
+
+    embedding: tuple[str, int, str] | None = None
 
     def __post_init__(self):
         object_id(self.scope.sha)

@@ -37,7 +37,11 @@ def query_terms(query, tokenizer, exact):
         raise ValueError("Enter a query of up to 512 characters.")
     query = query.strip()
     if exact:
-        return [query] if IDENTIFIER.fullmatch(query) else []
+        if IDENTIFIER.fullmatch(query):
+            return [query]
+        # FTS supplies candidates from the existing index. Verify punctuation
+        # against the original field before accepting an exact literal match.
+        return list(dict.fromkeys(t.casefold() for t in field_tokens(query, tokenizer)))[:64]
     tokens = field_tokens(query, tokenizer)
     return list(dict.fromkeys(t.casefold() for t in tokens))[:64]
 
@@ -47,3 +51,9 @@ def contains_identifier(value, term):
         term == m.group().casefold() or term in m.group().casefold().split(".")
         for m in IDENTIFIER.finditer(value)
     )
+
+
+def matches_exact(value, query):
+    if IDENTIFIER.fullmatch(query):
+        return contains_identifier(value, query.casefold())
+    return re.search(r"(?<!\w)" + re.escape(query) + r"(?!\w)", value, re.IGNORECASE) is not None

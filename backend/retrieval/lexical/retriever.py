@@ -8,7 +8,7 @@ from dataclasses import asdict
 from observability.tracing import Operation, operation
 from .indexer import field_values
 from .storage import CONFIGS, DEFAULT_WEIGHTS, table
-from .tokenizer import contains_identifier, field_tokens, query_terms
+from .tokenizer import matches_exact, field_tokens, query_terms
 
 
 def validate(k, weights):
@@ -40,11 +40,12 @@ def search(
     with operation(Operation.LEX_SEARCH, user_ref=user_ref, repo_ref=repo_ref) as span:
         span.configuration = config
         if terms and active:
+            operator = " AND " if exact else " OR "
             match = (
                 "{"
                 + " ".join(active)
                 + "} : ("
-                + " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+                + operator.join('"' + t.replace('"', '""') + '"' for t in terms)
                 + ")"
             )
             params = [weights[f] for f in fields] + [match]
@@ -59,7 +60,7 @@ def search(
                 original, cleaned = read(doc)
                 values = field_values(doc, original, cleaned)
                 if exact and not any(
-                    contains_identifier(values[f], terms[0].casefold()) for f in active
+                    matches_exact(values[f], query.strip()) for f in active
                 ):
                     continue
                 matched = (

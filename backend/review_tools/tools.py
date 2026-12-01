@@ -29,6 +29,7 @@ TOOLS = {
         Operation.TOOL_RELATIONAL,
         "Find a symbol by name or path, inspect its definition, or traverse references and calls. Use the returned symbol ID in the same revision. Traversals include directed evidence and source locations.",
     ),
+    "list_files": (schemas.Directory, Operation.TOOL_DIRECTORY, "List a directory at a pinned revision. Start at the root and use next_offset to continue."),
     "read_file": (
         schemas.FileRead,
         Operation.TOOL_FILE,
@@ -89,6 +90,8 @@ class ReviewTools:
         self.lexical, self.semantic, self.relational = lexical, semantic, relational
         self.source = source
         self.embedding_budget = embedding_budget
+        self.compact_diff = False
+        self.source_windows = None  # Enabled only on the worker-owned dispatcher copy.
         self.embedding_config = embedding_config
 
     def invoke(self, name: str, arguments: dict) -> dict:
@@ -100,54 +103,81 @@ class ReviewTools:
             try:
                 if spec is None:
                     raise ToolError("unknown_tool", "Unknown review tool.")
+                if (name.endswith("_search") and self.context.base.publications is not None
+                        and isinstance(arguments,dict)):
+                    arguments={"revision":"base",**arguments}
                 try:
                     args = spec[0].model_validate(arguments)
-                except ValidationError:
+                except ValidationError as exc:
+                    span.exception(exc)
                     raise ToolError(
                         "invalid_arguments", "Arguments do not match this tool's schema."
                     ) from None
+                span.content("input", args.model_dump(exclude_none=True))
                 if name == "get_pr_diff":
                     result = self._diff(args)
                 else:
                     rev = self.context.revision(args.revision)
+                    if name.endswith("_search") and rev.publications is not None:
+                        scope = dict(rev.publications).get(name)
+                        if scope is None:
+                            raise ToolError("index_unavailable", "No compatible publication for this pinned revision.")
+                        if (scope.repo, scope.sha) != (rev.scope.repo, rev.scope.sha):
+                            raise ToolError("scope_mismatch", "Publication is outside the pinned revision.")
+                        rev = replace(rev, scope=scope)
                     meta = dict(revision=args.revision, **rev.identity())
-                    if name == "read_file":
+                    if name == "list_files":
+                        rows,total,partial = self.source.directory(rev,args.directory,args.offset)
+                        result = page(dict(**meta, directory=args.directory),rows)
+                        end = args.offset + len(result["items"])
+                        result.update(next_offset=end if end < total else None, tree_truncated=partial)
+                    elif name == "read_file":
                         result = self._read(rev, args, meta)
                     elif name == "relational_search":
                         result = self._graph(rev, args, meta)
                     else:
-                        result = self._search(name, rev, args, meta)
+                        result = self._search(name, rev, args, meta, span)
                 if size(result) > RESPONSE_BYTES:
                     raise ToolError("response_limit", "Response exceeds the tool size limit.")
+                span.content("output", result)
                 span.item_count = len(result["items"])
                 return result
             except ToolError as exc:
+                span.exception(exc)
                 error = exc.error
-            except ConsentError:
+            except ConsentError as exc:
+                span.exception(exc)
                 error = dict(
                     code="approval_required", message="The semantic query needs a current approved plan."
                 )
-            except NotReady:
+            except NotReady as exc:
+                span.exception(exc)
                 error = dict(
                     code="index_unavailable", message="No lexical index is published for this revision."
                 )
-            except Busy:
+            except Busy as exc:
+                span.exception(exc)
                 error = dict(code="busy", message="The index is busy. Retry this tool call.")
-            except Exception:
+            except Exception as exc:
+                span.exception(exc)
                 error = dict(
                     code="tool_failed",
                     message="Unable to complete this operation for the pinned snapshot.",
                 )
             finally:
                 span.latency_ms = (time.perf_counter() - start) * 1000
-            span.outcome = Outcome.FAILED
+            span.failure(error["code"], recoverable=error["code"] not in {"budget_exhausted", "scope_mismatch"})
+            span.content("output", dict(ok=False, error=error))
             return dict(ok=False, error=error)
 
-    def _search(self, name, rev, args, meta):
+    def _search(self, name, rev, args, meta, span):
         if name == "lexical_search":
             run = self.lexical.search(rev.scope, args.query, k=args.limit, exact=args.exact)[0]
         else:
             cfg = self.embedding_config or Config.load()
+            if rev.embedding:
+                cfg=replace(cfg,model=rev.embedding[0],dimensions=rev.embedding[1])
+            span.model = cfg.model
             if self.embedding_budget is not None:
                 cfg = replace(cfg, retries=0)
             if not self.semantic.status(rev.scope, cfg)["publication"]:
@@ -171,6 +201,8 @@ class ReviewTools:
                 rev.scope, cfg, "query", args.query, args.limit, plan["plan"], approved
             )
 
+            if isinstance(run.get("cache_hit"), bool):
+                span.cache_hits = int(run["cache_hit"])
             if reservation is not None and (run["cache_hit"] or run["query_input_tokens"] > 0):
                 self.embedding_budget.settle(reservation, run["query_input_tokens"], 0, run["query_cost"])
 
@@ -182,7 +214,7 @@ class ReviewTools:
                     )
                 yield {
                     k: h[k] for k in ("chunk_id", "path", "start_line", "end_line", "symbol", "score")
-                } | excerpt(h["original"], 650)
+                } | excerpt(h["original"], 180)
 
         result = page(meta, hits())
         result["truncated"] |= any(r["text_truncated"] for r in result["items"])
@@ -236,22 +268,29 @@ class ReviewTools:
         )
 
     def _read(self, rev, args, meta):
-        raw = self.source.read(rev, args.path)
-        try:
-            if b"\0" in raw:
-                raise ValueError()
-            lines = raw.decode("utf-8").split("\n") if raw else []
-            if lines and lines[-1] == "":
-                lines.pop()
-        except ValueError:
-            raise ToolError("unsupported_file", "Only UTF-8 text files can be read.") from None
+        key = (rev.scope.repo, rev.scope.sha, args.path)
+        total, saved = (self.source_windows or {}).get(key, (None, {}))
         first = args.start_line
-        if first > max(1, len(lines)):
+        end = first + args.line_count
+        if total is None or any(n not in saved for n in range(first, min(end, total + 1))):
+            raw = self.source.read(rev, args.path)
+            try:
+                if b"\0" in raw:
+                    raise ValueError()
+                lines = raw.decode("utf-8").split("\n") if raw else []
+                if lines and lines[-1] == "":
+                    lines.pop()
+            except ValueError:
+                raise ToolError("unsupported_file", "Only UTF-8 text files can be read.") from None
+            total = len(lines)
+            for n in range(first, min(end, total + 1)):
+                if n not in saved:
+                    saved[n] = dict(line=n, **excerpt(lines[n-1].removesuffix("\r"), 600))
+            if self.source_windows is not None:
+                self.source_windows[key] = total, saved
+        if first > max(1, total):
             raise ToolError("range_unavailable", "Start line is beyond the end of this file.")
-        rows = (
-            dict(line=i, **excerpt(lines[i - 1].removesuffix("\r"), 600))
-            for i in range(first, min(len(lines) + 1, first + args.line_count))
-        )
+        rows = (saved[n] for n in range(first, min(end, total + 1)))
         result = page(dict(**meta, path=args.path), rows, reserve=1800)
         last = first + len(result["items"]) - 1
         result.update(
@@ -259,7 +298,7 @@ class ReviewTools:
             if last >= first
             else dict(chunk_ids=[], chunk_ids_truncated=False)
         )
-        result["next_start_line"] = last + 1 if last < len(lines) else None
+        result["next_start_line"] = last + 1 if last < total else None
         result["truncated"] |= bool(result["next_start_line"]) or any(
             r["text_truncated"] for r in result["items"]
         )
@@ -295,6 +334,19 @@ class ReviewTools:
         if args.line_offset and not window:
             raise ToolError("range_unavailable", "Patch cursor is beyond the available patch.")
         rows = ({**r, **excerpt(r["text"], 500)} for r in window[:30])
+        if self.compact_diff:
+            # Keep a complete review page small enough for the next evidence packet.
+            bounded = []
+            used = 0
+            for row in rows:
+                while size(row) > 1500 and row["text"]:
+                    row["text"] = row["text"][:len(row["text"]) // 2]
+                    row["text_truncated"] = True
+                used += size(row) + 2
+                if used > 1800:
+                    break
+                bounded.append(row)
+            rows = bounded
         result = page(meta, rows, reserve=3200)
         count = len(result["items"])
         cursor = None

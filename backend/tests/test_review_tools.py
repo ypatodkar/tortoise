@@ -115,11 +115,69 @@ class ToolTests(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(result).encode()), RESPONSE_BYTES)
         return result
 
+    def test_review_resolves_existing_publications_across_model_changes(self):
+        from backend.review_tools.publications import resolve, readiness
+        from backend.retrieval.semantic.storage import Storage as SemanticStorage
+        from backend.retrieval.semantic.provider import Config
+
+        original=self.ctx.base.scope
+        self.lex_source.docs.append(document("needle","needle"))
+        self.lex.maintain(original,"build")
+        self.graph_source.put("a.py","def entry(): return 1")
+        self.rel.maintain(original,"build")
+        self.sem.storage=SemanticStorage(self.lex.storage.root.parent/"semantic")
+        legacy = Config.load("text-embedding-3-small", 1536)
+        self.sem.storage.publish(original, legacy, [], {"chunks": 0})
+        # Simulate a pre-catalog lexical index with only its original hash on disk.
+        from backend.retrieval.lexical.storage import connection
+        with connection(self.lex.storage.control) as db:
+            db.execute("DELETE FROM published_scopes")
+        requested=replace(self.ctx.base,scope=replace(original,profile="new-model",selection="new-context"))
+        base=resolve(requested,self.lex,self.sem,self.rel,self.kb)
+        self.assertEqual(base.embedding, legacy.identity)
+        voyage = Config.load("voyage-code-4", 1024)
+        self.sem.storage.publish(original, voyage, [], {"chunks": 0})
+        with patch.dict("os.environ", TORTOISE_EMBED_MODEL=voyage.model, TORTOISE_EMBED_DIMENSIONS="1024"):
+            self.assertEqual(resolve(requested,self.lex,self.sem,self.rel,self.kb).embedding, voyage.identity)
+        self.assertEqual(dict(base.publications),{n:original for n in ("lexical_search","relational_search","semantic_search")})
+        other=replace(self.ctx.head,scope=replace(self.ctx.head.scope,sha=original.sha))
+        self.assertFalse(resolve(other,self.lex,self.sem,self.rel,self.kb).publications)
+        head=resolve(self.ctx.head,self.lex,self.sem,self.rel,self.kb)
+        ctx=replace(self.ctx,base=base,head=head)
+        self.assertFalse(readiness(ctx)["head"])
+        self.tools.context=ctx
+        self.assertEqual(self.invoke("lexical_search",query="needle")["items"][0]["chunk_id"],"needle")
+        self.assertEqual(self.invoke("relational_search",revision="head",operation="find_symbol",query="entry")["error"]["code"],"index_unavailable")
+
+    def test_overlapping_reads_reuse_only_pinned_source_rows(self):
+        self.tools.source_windows = {}
+        self.contents[HEAD_TREE] = b"one\ntwo\nthree\n"
+        with patch.object(self.tools.source, "read", wraps=self.tools.source.read) as read:
+            def lines(role, start, count):
+                result = self.invoke("read_file", path="a.py", revision=role, start_line=start, line_count=count)
+                self.assertTrue(result["ok"])
+                return [r["text"] for r in result["items"]]
+            self.assertEqual(lines("head", 1, 2), ["one", "two"])
+            self.assertEqual(lines("head", 2, 1), ["two"])
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(lines("head", 2, 2), ["two", "three"])
+            self.assertEqual(lines("head", 1, 3), ["one", "two", "three"])
+            self.assertEqual(lines("base", 1, 1), ["base only"])
+            self.assertEqual(read.call_count, 3)
+
+    def test_directory_listing_is_pinned_and_excludes_links(self):
+        for role in ("base","head"):
+            result=self.invoke("list_files",revision=role)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["items"],[dict(path="a.py",kind="file")])
+            self.assertIsNone(result["next_offset"])
+        self.assertEqual(self.invoke("list_files",directory="../outside")["error"]["code"],"invalid_arguments")
+
     def test_descriptors_and_strict_validation(self):
         specs = {x["function"]["name"]: x["function"] for x in definitions()}
         self.assertEqual(
             set(specs),
-            {"lexical_search", "semantic_search", "relational_search", "read_file", "get_pr_diff"},
+            {"lexical_search", "semantic_search", "relational_search", "read_file", "get_pr_diff", "list_files"},
         )
         for name, spec in specs.items():
             self.assertTrue(spec["description"])
@@ -290,7 +348,7 @@ class ToolTests(unittest.TestCase):
         from backend.knowledge.enrichment import Settings
 
         self.kb.initialize()
-        cfg = Config.load(dimensions=2)
+        cfg = Config.load("text-embedding-3-small", dimensions=2)
         provider = Mock()
         provider.embed.side_effect = SemanticTests.answer
         semantic = SemanticService(

@@ -19,6 +19,7 @@ def bind_pull_request(
     semantic,
     relational,
     approved_embedding_plans=(),
+    discover_publications=False,
 ):
     """Callbacks use the caller's GitHub credentials. Only the returned dispatcher is model-facing."""
     if any(type(i) is not int or not 0 < i < 2**63 for i in (repo_id, number)):
@@ -47,11 +48,16 @@ def bind_pull_request(
         settings = replace(
             Settings.load(rid), repository_name=remote.name, project_description=remote.description
         )
-        return Revision(
+        rev = Revision(
             Scope(rid, sha, settings.strategy, settings.profile, settings.context_key),
             remote.name,
             commit["tree"]["sha"],
         )
+
+        if discover_publications:
+            from .publications import resolve
+            return resolve(rev, lexical, semantic, relational, knowledge)
+        return rev
 
     context = ReviewContext(
         number, revision(pr["base"]), revision(pr["head"]), frozenset(approved_embedding_plans),
