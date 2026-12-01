@@ -1,4 +1,4 @@
-"""Embedding configuration, exact token counts and the explicit OpenAI transport."""
+"""Embedding configuration, local estimates and provider-specific transports."""
 
 import hashlib
 import json
@@ -9,12 +9,21 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
+from types import SimpleNamespace
+
+import requests
 import numpy as np
 import tiktoken
 from backend.retrieval.lexical.storage import connection
 from openai import OpenAI, APIConnectionError, APIStatusError
 
-MODELS = {"text-embedding-3-small": (1536, 0.02), "text-embedding-3-large": (3072, 0.13)}
+VOYAGE_MODEL = "voyage-code-4"
+VOYAGE_DIMENSIONS = (256, 512, 1024, 2048)
+MODELS = {
+    VOYAGE_MODEL: (2048, 0.12),
+    "text-embedding-3-small": (1536, 0.02),
+    "text-embedding-3-large": (3072, 0.13),
+}
 VERSION = "contextual-code-v1"
 
 
@@ -37,11 +46,19 @@ class Config:
 
     @classmethod
     def load(cls, model=None, dimensions=None):
-        model = os.getenv("TORTOISE_EMBED_MODEL", "text-embedding-3-small") if model is None else model
+        configured = os.getenv("TORTOISE_EMBED_MODEL", VOYAGE_MODEL)
+        model = configured if model is None else model
         if not isinstance(model, str) or model not in MODELS:
             raise ValueError("Select a supported embedding model.")
         if dimensions is None:
-            dimensions = int(os.getenv("TORTOISE_EMBED_DIMENSIONS", "1536"))
+            default = 1024 if model == VOYAGE_MODEL else MODELS[model][0]
+            dimensions = (
+                int(os.getenv("TORTOISE_EMBED_DIMENSIONS", default))
+                if model == configured
+                else default
+            )
+        if model == VOYAGE_MODEL and dimensions not in VOYAGE_DIMENSIONS:
+            raise ValueError("Voyage dimensions must be 256, 512, 1024 or 2048.")
         if type(dimensions) is not int or not 1 <= dimensions <= MODELS[model][0]:
             raise ValueError("Invalid dimensions for the selected model.")
 
@@ -61,6 +78,16 @@ class Config:
             setting("RPM", 120, 1, 1000000),
             setting("TPM", 1000000, 1, 1000000000),
         )
+
+    @property
+    def provider(self):
+        return "voyage" if self.model == VOYAGE_MODEL else "openai"
+
+    def estimate_tokens(self, text):
+        if self.provider == "voyage":
+            # Conservative offline reservation including the provider retrieval prefix.
+            return len(text.encode("utf-8")) + 64
+        return count_tokens(text)
 
     def cost(self, tokens):
         return tokens * MODELS[self.model][1] / 1_000_000
@@ -130,7 +157,7 @@ class Provider:
             raise ValueError("Configure OPENAI_API_KEY on the server before requesting embeddings.")
         self.client = OpenAI(max_retries=0, timeout=45, base_url="https://api.openai.com/v1")
 
-    def embed(self, cfg, texts):
+    def embed(self, cfg, texts, *, input_type="document"):
         try:
             result = self.client.embeddings.create(
                 model=cfg.model, dimensions=cfg.dimensions, input=texts, encoding_format="float"
@@ -141,25 +168,78 @@ class Provider:
             ) from None
         except APIStatusError as e:
             status = e.status_code
-            try:
-                raw = e.response.headers.get("retry-after", "0")
-                if "retry-after-ms" in e.response.headers:
-                    delay = float(e.response.headers["retry-after-ms"]) / 1000
-                else:
-                    try:
-                        delay = float(raw)
-                    except ValueError:
-                        delay = max(0, parsedate_to_datetime(raw).timestamp() - time.time())
-            except (ValueError, TypeError, OverflowError):
-                delay = 0
-            # Long provider cooldowns end this run; manual resumption uses checkpoints.
-            raise ProviderError(
-                f"OpenAI embedding request returned HTTP {status}.",
-                retry=(status in (408, 429) or status >= 500) and delay <= 120,
-                uncertain=status == 408 or status >= 500,
-                delay=delay if math.isfinite(delay) else 0,
-            ) from None
+            raise http_error("OpenAI", status, e.response.headers) from None
         return result
+
+
+def http_error(name, status, headers):
+    raw = headers.get("retry-after", "0")
+    try:
+        if "retry-after-ms" in headers:
+            delay = float(headers["retry-after-ms"]) / 1000
+        else:
+            try:
+                delay = float(raw)
+            except ValueError:
+                delay = parsedate_to_datetime(raw).timestamp() - time.time()
+    except (ValueError, TypeError, OverflowError):
+        delay = 0
+    delay = max(0, delay) if math.isfinite(delay) else 0
+    return ProviderError(
+        f"{name} embedding request returned HTTP {status}.",
+        retry=(status in (408, 429) or status >= 500) and delay <= 120,
+        uncertain=status == 408 or status >= 500,
+        delay=delay,
+    )
+
+
+class VoyageProvider:
+    def __init__(self):
+        self.key = os.getenv("VOYAGE_API_KEY", "").strip()
+        if not self.key:
+            raise ValueError(
+                "Configure VOYAGE_API_KEY on the server before requesting Voyage embeddings."
+            )
+
+    def embed(self, cfg, texts, *, input_type):
+        try:
+            response = requests.post(
+                "https://api.voyageai.com/v1/embeddings",
+                headers={"Authorization": f"Bearer {self.key}"},
+                json=dict(
+                    model=cfg.model,
+                    input=texts,
+                    input_type=input_type,
+                    output_dimension=cfg.dimensions,
+                    output_dtype="float",
+                    truncation=False,
+                ),
+                allow_redirects=False,
+                timeout=45,
+            )
+        except requests.RequestException:
+            raise ProviderError(
+                "Voyage embedding request lost its connection.", retry=True, uncertain=True
+            ) from None
+        if response.status_code != 200:
+            raise http_error("Voyage AI", response.status_code, response.headers)
+        try:
+            payload = response.json()
+            if payload.get("model") != cfg.model or not isinstance(payload.get("data"), list):
+                raise ValueError
+            usage = payload.get("usage") or {}
+            return SimpleNamespace(
+                data=[
+                    SimpleNamespace(index=row.get("index"), embedding=row.get("embedding"))
+                    for row in payload["data"]
+                    if isinstance(row, dict)
+                ],
+                usage=SimpleNamespace(prompt_tokens=usage.get("total_tokens")),
+            )
+        except (AttributeError, TypeError, ValueError):
+            raise ProviderError(
+                "Voyage returned an invalid embedding response.", uncertain=True
+            ) from None
 
 
 def validated(response, count, dimensions):

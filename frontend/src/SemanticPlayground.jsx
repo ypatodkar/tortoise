@@ -74,7 +74,7 @@ export default function SemanticPlayground({
       query,
       k: Number(k),
       plan: review.plan,
-      authorize_openai: consent,
+      ["authorize_" + (review.provider || "openai")]: consent,
     };
     try {
       if (kind === "index") {
@@ -274,10 +274,9 @@ export default function SemanticPlayground({
                         setDraft({
                           ...draft,
                           model: e.target.value,
-                          dimensions: Math.min(
-                            draft.dimensions,
-                            state.models[e.target.value],
-                          ),
+                          dimensions: state.discrete_dimensions?.[e.target.value]
+                            ? 1024
+                            : state.models[e.target.value],
                         })
                       }
                     >
@@ -288,7 +287,12 @@ export default function SemanticPlayground({
                   </label>
                   <label>
                     Dimensions
-                    <input
+                    {state.discrete_dimensions?.[draft.model] ? (
+                      <select disabled={locked} value={draft.dimensions}
+                        onChange={(e) => setDraft({ ...draft, dimensions: Number(e.target.value) })}>
+                        {state.discrete_dimensions[draft.model].map((n) => <option key={n}>{n}</option>)}
+                      </select>
+                    ) : (<input
                       required
                       type="number"
                       disabled={locked}
@@ -298,7 +302,7 @@ export default function SemanticPlayground({
                       onChange={(e) =>
                         setDraft({ ...draft, dimensions: e.target.value })
                       }
-                    />
+                    />)}
                   </label>
                   <button
                     className="lx-secondary"
@@ -416,7 +420,7 @@ export default function SemanticPlayground({
                 requests
               </p>
               <p>
-                {review.input_tokens.toLocaleString()} input tokens ·{" "}
+                {review.input_tokens.toLocaleString()} input tokens{review.provider === "voyage" && " (conservative estimate)"} ·{" "}
                 {usd(review.estimated_cost)} estimated ·{" "}
                 {usd(review.available_cost)} available
                 {review.available_tokens !== null &&
@@ -437,10 +441,10 @@ export default function SemanticPlayground({
                     />
                     <span>
                       {review.kind === "index"
-                        ? "I authorize sending cleaned repository code, symbols, paths, language, descriptions and keywords to OpenAI for this build."
+                        ? "I authorize sending cleaned repository code, symbols, paths, language, descriptions and keywords"
                         : review.kind === "query"
-                          ? "I authorize sending this search query to OpenAI."
-                          : "I authorize sending the uncached saved benchmark queries for this snapshot to OpenAI."}
+                          ? "I authorize sending this search query"
+                          : "I authorize sending the uncached saved benchmark queries for this snapshot"} to {review.provider === "voyage" ? "Voyage AI" : "OpenAI"}.
                     </span>
                   </label>
                 </>

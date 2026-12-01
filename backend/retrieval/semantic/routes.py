@@ -38,7 +38,7 @@ def routes(service, authorize):
                     )
                 if action in ("build", "refresh"):
                     service.build(
-                        scope, cfg, body.get("plan"), body.get("authorize_openai"), background=True
+                        scope, cfg, body.get("plan"), body.get("authorize_" + cfg.provider), background=True
                     )
                     return jsonify(accepted=True), 202
                 if action == "delete":
@@ -52,7 +52,7 @@ def routes(service, authorize):
                         body.get("query"),
                         body.get("k", 10),
                         body.get("plan"),
-                        body.get("authorize_openai"),
+                        body.get("authorize_" + cfg.provider),
                     )
                     return jsonify(result)
                 raise ValueError("Unknown semantic operation.")

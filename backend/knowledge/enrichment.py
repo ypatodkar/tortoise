@@ -16,6 +16,7 @@ from openai import OpenAI
 from pydantic import BaseModel, ConfigDict, field_validator
 
 
+from backend.text_model import MODEL, INPUT_RATE, OUTPUT_RATE, SHORT_CONTEXT_LIMIT
 from .context import clipped, compact, shared_header
 from .structure import digest
 
@@ -90,7 +91,7 @@ OVERHEAD = len(INSTRUCTIONS.encode()) + len(json.dumps(FORMAT).encode()) + 256
 
 @dataclass(frozen=True)
 class Settings:
-    model: str = "gpt-4.1-mini"
+    model: str = MODEL
     prompt_version: str = "v3"
     mode: str = "grouped"
     context_mode: str = "additional"
@@ -106,8 +107,8 @@ class Settings:
     retries: int = 2
     token_budget: int | None = 100000
     cost_budget: float = 1.0
-    input_price: float = 0.40
-    output_price: float = 1.60
+    input_price: float = INPUT_RATE
+    output_price: float = OUTPUT_RATE
     chunk_bytes: int = 6000
     file_bytes: int = 500000
 
@@ -210,6 +211,8 @@ def plan_requests(rows, config):
     for row in rows:
         if row["summary_status"] != "success":
             pending.setdefault((row["content_hash"], row["context_hash"]), row)
+    # Keep enrichment reservations and settlement in the standard short-context tier.
+    input_limit = min(config.group_input_tokens, SHORT_CONTEXT_LIMIT) if config.model == MODEL else config.group_input_tokens
     size = 1 if config.mode == "individual" else config.group_size
     groups, oversized = [], []
     for _, same_file in groupby(pending.values(), key=lambda row: row["file_key"]):
@@ -225,7 +228,7 @@ def plan_requests(rows, config):
                 chunks_input += chunk_allowance(row)
                 inputs = chunks_input + request_overhead([*group, row], config)
                 outputs = (len(group) + 1) * config.output_limit
-                if inputs > config.group_input_tokens or outputs > config.group_output_tokens:
+                if inputs > input_limit or outputs > config.group_output_tokens:
                     break
                 group.append(row)
             if group:
@@ -310,6 +313,9 @@ class Provider:
         return self.client.responses.create(
             model=config.model,
             instructions=INSTRUCTIONS + (CONTEXT_INSTRUCTIONS if config.context_mode == "additional" else ""),
+            **({"reasoning": {"effort": "low"}, "service_tier": "default",
+                "extra_body": {"prompt_cache_options": {"mode": "explicit"}}}
+               if config.model == MODEL else {}),
             store=False,
             max_output_tokens=output_allowance(rows, config),
             input=[{"role": "user", "content": content}],

@@ -20,7 +20,7 @@ from backend.retrieval.lexical.service import LexicalService
 from backend.retrieval.lexical.storage import Scope
 from backend.retrieval.semantic.budget import Budget
 from backend.retrieval.semantic.indexer import representation
-from backend.retrieval.semantic.provider import Config, Provider, ProviderError, count_tokens, validated
+from backend.retrieval.semantic.provider import Config, Provider, ProviderError, VoyageProvider, count_tokens, validated
 from backend.retrieval.semantic.service import SemanticService, ConsentError, Busy
 from backend.tests.test_lexical import Source, document
 
@@ -58,10 +58,10 @@ class SemanticTests(unittest.TestCase):
             self.source, root / "semantic", self.budget, self.lex, self.factory, Mock()
         )
         self.addCleanup(self.s.workers.shutdown)
-        self.cfg = replace(Config.load(dimensions=2), batch_size=2, retries=1)
+        self.cfg = replace(Config.load("text-embedding-3-small", dimensions=2), batch_size=2, retries=1)
 
     @staticmethod
-    def answer(cfg, texts):
+    def answer(cfg, texts, *, input_type="document"):
         entries = [
             NS(index=i, embedding=[0.0, 2.0] if "beta" in t else [3.0, 0.0]) for i, t in enumerate(texts)
         ]
@@ -116,6 +116,57 @@ class SemanticTests(unittest.TestCase):
         np.testing.assert_allclose(np.frombuffer(vectors[1], dtype="<f4"), [0.6, 0.8])
         self.assertEqual(len(vectors[0]), 8)
 
+    def test_voyage_build_query_usage_and_legacy_publications(self):
+        self.build()
+        old_cfg = self.cfg
+        self.cfg = Config.load("voyage-code-4", 256)
+        self.s.provider_factory = VoyageProvider
+        plan = self.s.preview(self.scope, self.cfg, "index")
+        self.assertEqual((plan["provider"], plan["cache_misses"]), ("voyage", 3))
+
+        def respond(url, *, headers, json, allow_redirects, timeout):
+            self.assertEqual(url, "https://api.voyageai.com/v1/embeddings")
+            self.assertEqual(headers["Authorization"], "Bearer synthetic-voyage-key")
+            self.assertFalse(allow_redirects)
+            self.assertFalse(json["truncation"])
+            self.assertEqual((json["model"], json["output_dimension"]), ("voyage-code-4", 256))
+            rows = [dict(index=i, embedding=[1.0] * 256) for i in range(len(json["input"]))]
+            response = Mock(status_code=200)
+            response.json.return_value = dict(model=json["model"], data=rows, usage=dict(total_tokens=17))
+            return response
+
+        with (patch.dict("os.environ", VOYAGE_API_KEY="synthetic-voyage-key"),
+              patch("backend.retrieval.semantic.provider.requests.post", side_effect=respond) as post):
+            self.build()
+            self.assertEqual(post.call_args.kwargs["json"]["input_type"], "document")
+            query = self.run_query("invoice", True)
+            self.assertEqual(post.call_args.kwargs["json"]["input_type"], "query")
+            self.assertEqual(query["query_input_tokens"], 17)
+            self.assertAlmostEqual(query["query_cost"], 17 * 0.12 / 1_000_000)
+            post.reset_mock()
+            self.assertTrue(self.run_query("invoice", False)["cache_hit"])
+            self.assertEqual(self.build()["requests"], 0)
+            post.assert_not_called()
+        self.assertEqual(self.s.status(self.scope, old_cfg)["publication"]["chunks"], 3)
+        with self.assertRaises(ValueError):
+            Config.load("voyage-code-4", 1536)
+
+    def test_voyage_errors_do_not_expose_content(self):
+        cfg = Config.load("voyage-code-4", 1024)
+        with (patch.dict("os.environ", VOYAGE_API_KEY="secret"),
+              patch("backend.retrieval.semantic.provider.requests.post") as post):
+            post.return_value = Mock(status_code=429, headers={"retry-after": "5"})
+            with self.assertRaises(ProviderError) as caught:
+                VoyageProvider().embed(cfg, ["private input"], input_type="query")
+            self.assertTrue(caught.exception.retry)
+            self.assertEqual(caught.exception.delay, 5)
+            post.return_value = Mock(status_code=200)
+            post.return_value.json.return_value = {"data": "private input"}
+            with self.assertRaises(ProviderError) as caught:
+                VoyageProvider().embed(cfg, ["private input"], input_type="query")
+            self.assertTrue(caught.exception.uncertain)
+            self.assertNotIn("private input", str(caught.exception))
+
     def test_incremental_cache_ranking_and_snapshot_boundaries(self):
         first = self.build()
         self.assertEqual((first["chunks"], first["requests"]), (3, 2))
@@ -146,7 +197,7 @@ class SemanticTests(unittest.TestCase):
     def test_partial_vectors_retried_independently_and_charges_counted(self):
         self.cfg = replace(self.cfg, batch_size=10, retries=0)
 
-        def broken(cfg, texts):
+        def broken(cfg, texts, *, input_type="document"):
             r = self.answer(cfg, texts)
             r.data.extend([NS(index=0, embedding=[7, 8]), NS(index=6, embedding=[3, 4])])
             r.data[0].embedding = [float("nan")]
@@ -165,7 +216,7 @@ class SemanticTests(unittest.TestCase):
         self.source.docs[0]["description"] = "change"
         count = 0
 
-        def transient(cfg, texts):
+        def transient(cfg, texts, *, input_type="document"):
             nonlocal count
             count += 1
             if count == 1:
@@ -212,7 +263,7 @@ class SemanticTests(unittest.TestCase):
         self.cfg = replace(self.cfg, batch_size=1, concurrency=2)
         barrier = Barrier(2)
 
-        def concurrent(cfg, texts):
+        def concurrent(cfg, texts, *, input_type="document"):
             if any(x in texts[0] for x in ('"code":"alpha"', '"code":"beta"')):
                 barrier.wait(timeout=3)
             return self.answer(cfg, texts)
@@ -260,7 +311,13 @@ class SemanticTests(unittest.TestCase):
             )
         )
         browser = fixture.test_client()
-        url += "&dimensions=2"
+        voyage_url = url + "&model=voyage-code-4&dimensions=256"
+        voyage = browser.post(voyage_url, json={"action": "preview"}).json
+        self.assertEqual(browser.post(voyage_url, json={
+            "action": "build", "plan": voyage["plan"], "authorize_openai": True,
+        }).status_code, 403)
+        self.factory.assert_not_called()
+        url += "&model=text-embedding-3-small&dimensions=2"
         preview = browser.post(url, json={"action": "preview"}).json
         self.assertEqual(
             browser.post(url, json={"action": "build", "plan": preview["plan"]}).status_code, 403

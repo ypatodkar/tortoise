@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from threading import Lock
 
 from observability.tracing import Operation, Outcome, operation
-from .provider import ProviderError, count_tokens, digest, validated
+from .provider import ProviderError, digest, validated
 
 
 @dataclass(frozen=True)
@@ -43,20 +43,22 @@ def prepare(source, scope, cfg):
         key = digest((cfg.identity, input_hash))
         docs.append(({**doc, "input_hash": input_hash}, key))
         if key not in items:
-            items[key] = Item(key, text, count_tokens(text))
+            items[key] = Item(key, text, cfg.estimate_tokens(text))
     return docs, items
 
 
 def batches(items, cfg):
     group = []
     tokens = 0
-    limit = min(cfg.batch_tokens, cfg.tpm, 300000)
+    voyage = cfg.provider == "voyage"
+    limit = min(cfg.batch_tokens, cfg.tpm, 32000 if voyage else 300000)
+    batch_size = min(cfg.batch_size, 1000) if voyage else cfg.batch_size
     for item in items:
-        if not 0 < item.tokens <= min(8191, limit):
+        if not 0 < item.tokens <= min(32000 if voyage else 8191, limit):
             raise ValueError(
                 "An input exceeds the per-input or configured request token limit. Review batch tokens and TPM."
             )
-        if group and (len(group) >= cfg.batch_size or tokens + item.tokens > limit):
+        if group and (len(group) >= batch_size or tokens + item.tokens > limit):
             yield group
             group, tokens = [], 0
         group.append(item)
@@ -76,6 +78,9 @@ def generate(storage, budget, provider, gate, scope, key, cfg, groups, purpose, 
             tokens = sum(item.tokens for item in pending)
             gate.wait(cfg, tokens)
             with operation(Operation.SEM_BATCH) as span:
+                span.model = cfg.model
+                span.parameters = {"dimensions": cfg.dimensions, "input_type": "document" if purpose == "index" else "query"}
+                span.content("input", [i.text for i in pending])
                 span.group_size = len(pending)
                 span.request_count = 1
                 span.retry_count = int(retry > 0)
@@ -85,7 +90,8 @@ def generate(storage, budget, provider, gate, scope, key, cfg, groups, purpose, 
                     totals["requests"] += 1
                     totals["retries"] += int(retry > 0)
                 try:
-                    response = provider.embed(cfg, [item.text for item in pending])
+                    response = provider.embed(cfg, [item.text for item in pending],
+                                              input_type="document" if purpose == "index" else "query")
                 except ProviderError as exc:
                     budget.settle(attempt, 0, 0, uncertain=exc.uncertain)
                     span.outcome = Outcome.UPSTREAM_ERROR
@@ -116,7 +122,7 @@ def generate(storage, budget, provider, gate, scope, key, cfg, groups, purpose, 
                     return
                 span.outcome = Outcome.FAILED
         raise ValueError(
-            "OpenAI returned missing or invalid vectors. Review a refresh to retry unfinished inputs."
+            "The embedding provider returned missing or invalid vectors. Review a refresh to retry unfinished inputs."
         )
 
     # Keep at most one batch per worker in flight so a failure stops further paid submissions.

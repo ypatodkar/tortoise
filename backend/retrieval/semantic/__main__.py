@@ -30,6 +30,7 @@ def main():
     p.add_argument("--dimensions", type=int)
     p.add_argument("--top-k", type=int, default=10)
     p.add_argument("--authorize-openai", action="store_true")
+    p.add_argument("--authorize-voyage", action="store_true")
     args = p.parse_args()
     load_dotenv(PROJECT_ROOT / ".env")
     configure()
@@ -43,6 +44,7 @@ def main():
     try:
         scope = local_scope(ing, args)
         cfg = Config.load(args.model, args.dimensions)
+        authorized = getattr(args, "authorize_" + cfg.provider)
         if args.action == "status":
             result = service.status(scope, cfg)
         elif args.action == "preview":
@@ -50,7 +52,7 @@ def main():
         elif args.action == "delete":
             result = service.delete(scope, cfg)
         elif args.action in ("build", "refresh"):
-            result = service.build(scope, cfg, args.plan, args.authorize_openai)
+            result = service.build(scope, cfg, args.plan, authorized)
         else:
             result = service.execute_queries(
                 scope,
@@ -59,7 +61,7 @@ def main():
                 args.query,
                 args.top_k,
                 args.plan,
-                args.authorize_openai,
+                authorized,
             )
     except (ValueError, RuntimeError) as exc:
         p.error(str(exc))

@@ -9,7 +9,7 @@ from filelock import Timeout
 from observability.tracing import Operation, operation
 from backend.retrieval.lexical.evaluation import metrics
 from . import indexer, retriever
-from .provider import MODELS, Provider, ProviderError, RateGate, count_tokens, digest
+from .provider import MODELS, Provider, ProviderError, RateGate, VOYAGE_DIMENSIONS, VOYAGE_MODEL, VoyageProvider, digest
 from .storage import Storage
 
 
@@ -22,21 +22,22 @@ class ConsentError(ValueError):
 
 
 class SemanticService:
-    def __init__(self, source, root, budget, lexical, provider_factory=Provider, gate=None):
+    def __init__(self, source, root, budget, lexical, provider_factory=None, gate=None):
         self.source, self.storage, self.budget, self.lexical = source, Storage(root), budget, lexical
         self.provider_factory, self.gate = (
             provider_factory,
             gate or RateGate(self.storage.root / "rate.sqlite3"),
         )
-        self._provider = None
+        self._providers = {}
         self._provider_lock = Lock()
         self.workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="semantic")
 
-    def provider(self):
+    def provider(self, cfg):
         with self._provider_lock:
-            if self._provider is None:
-                self._provider = self.provider_factory()
-            return self._provider
+            if cfg.provider not in self._providers:
+                factory = self.provider_factory or (VoyageProvider if cfg.provider == "voyage" else Provider)
+                self._providers[cfg.provider] = factory()
+            return self._providers[cfg.provider]
 
     def status(self, scope, cfg):
         key = self.storage.key(scope, cfg)
@@ -63,6 +64,7 @@ class SemanticService:
             model=cfg.model,
             representation_version=cfg.identity[-1],
             dimensions=cfg.dimensions,
+            discrete_dimensions={VOYAGE_MODEL: VOYAGE_DIMENSIONS},
             models={m: v[0] for m, v in MODELS.items()},
             usage=self.budget.usage(scope.repo, key),
         )
@@ -98,7 +100,7 @@ class SemanticService:
             items = {}
             for text in texts:
                 h = digest(("query", key, text))
-                items[h] = indexer.Item(h, text, count_tokens(text))
+                items[h] = indexer.Item(h, text, cfg.estimate_tokens(text))
             target = cases if cases else list(items)
         else:
             raise ValueError("Unknown embedding estimate.")
@@ -110,6 +112,7 @@ class SemanticService:
         left = self.budget.remaining(scope.repo)
         summary = dict(
             kind=kind,
+            provider=cfg.provider,
             total=len(docs) if kind == "index" else len(items),
             cache_hits=len(cached),
             cache_misses=len(items) - len(cached),
@@ -138,7 +141,7 @@ class SemanticService:
     @staticmethod
     def _review(plan, reviewed, authorized):
         if plan["cache_misses"] and authorized is not True:
-            raise ConsentError("Authorize the transfer to OpenAI for this operation first.")
+            raise ConsentError("Authorize the transfer to the selected embedding provider first.")
         if reviewed != plan["plan"]:
             raise ValueError("The estimate has changed. Review a fresh estimate.")
         if not plan["fits"]:
@@ -159,7 +162,7 @@ class SemanticService:
         try:
             plan, docs, items, groups, _ = self._plan(scope, cfg, "index")
             self._review(plan, reviewed, authorized)
-            provider = self.provider() if groups else None
+            provider = self.provider(cfg) if groups else None
             self.storage.job(scope.repo, key, "indexing", plan["cache_hits"], len(items))
             args = (scope, cfg, key, plan, docs, groups, provider, lock, start)
             if background:
@@ -238,7 +241,7 @@ class SemanticService:
                 usage = indexer.generate(
                     self.storage,
                     self.budget,
-                    self.provider(),
+                    self.provider(cfg),
                     self.gate,
                     scope,
                     key,
