@@ -1,4 +1,19 @@
 import React, { useEffect, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  CheckCheck,
+  ChevronRight,
+  Clock3,
+  ExternalLink,
+  FileCode2,
+  Files,
+  GitPullRequest,
+  LoaderCircle,
+  MessageSquare,
+  ShieldCheck,
+} from "lucide-react";
+import { reviewResult } from "./reviewResult";
 import "./review.css";
 
 async function api(url, options = {}) {
@@ -11,67 +26,229 @@ async function api(url, options = {}) {
     throw Object.assign(new Error(data.error || "Could not load review."), {
       status: response.status,
     });
-  return data;
+  return reviewResult(data);
 }
 
-const dollars = (value) => "$" + Number(value || 0).toFixed(4);
-const toolLabels = {
-  get_pr_diff: "Inspect changes",
-  read_file: "Read source",
-  relational_search: "Trace relationships",
-  semantic_search: "Search by meaning",
-  lexical_search: "Search by name",
+const statusLabels = {
+  prepared: "Ready to review",
+  running: "Review in progress",
+  completed: "Review complete",
+  incomplete: "Incomplete review",
 };
 
-function ToolCall({ call }) {
-  const r = call.result;
+function lines(start, end) {
+  if (start == null) return "";
+  return end && end !== start ? `L${start}–${end}` : `L${start}`;
+}
+
+function SuggestedFix({ text }) {
+  if (!text) return null;
+  // Render fenced examples as inert code. Preserve the reviewer's original wording.
+  const parts = text.split(/(?:`{3}[^\n]*\n)([\s\S]*?)(?:\n?`{3})/);
   return (
-    <details className="review-call" id={"evidence-" + call.id}>
-      <summary>
-        <code>{call.id}</code> {toolLabels[call.name] || "Unknown tool"}
-        <small>
-          {r
-            ? r.ok
-              ? r.items.length + " results"
-              : "Unavailable"
-            : "In progress"}
-        </small>
-      </summary>
-      <pre>{JSON.stringify(call.arguments, null, 2)}</pre>
-      {r?.ok && (
-        <>
-          <p>
-            {r.new_path || r.old_path || r.path || r.revision}{" "}
-            {r.commit_sha?.slice(0, 8)}
-          </p>
-          {r.items.length > 0 && (
-            <pre>
-              {r.items
-                .map((row) =>
-                  row.text !== undefined
-                    ? [
-                        row.path,
-                        row.line ??
-                          row.new_line ??
-                          row.old_line ??
-                          row.start_line,
-                        row.text,
-                      ]
-                        .filter((x) => x !== undefined && x !== null)
-                        .join("  ")
-                    : JSON.stringify(row),
-                )
-                .join("\n")}
-            </pre>
-          )}
-          <details>
-            <summary>Full tool result</summary>
-            <pre>{JSON.stringify(r, null, 2)}</pre>
-          </details>
-        </>
+    <div className="rv-fix">
+      <strong>Suggested fix</strong>
+      {parts.map(
+        (part, i) =>
+          part.trim() &&
+          (i % 2 ? <pre key={i}>{part}</pre> : <p key={i}>{part.trim()}</p>),
       )}
-      {r && !r.ok && <p>{r.error.message}</p>}
-    </details>
+    </div>
+  );
+}
+
+function Finding({ finding: f }) {
+  return (
+    <article className="rv-finding">
+      <div className="rv-location">
+        <span className={"rv-severity " + f.severity}>
+          {f.severity} severity
+        </span>
+        <code>{lines(f.start_line, f.end_line)}</code>
+        <span>
+          {f.revision === "head" ? "Head" : "Merge base"} · {f.sha?.slice(0, 7)}
+        </span>
+      </div>
+      <h4>{f.issue}</h4>
+      <p className="rv-impact">
+        <strong>Impact</strong> {f.impact}
+      </p>
+      {f.diff?.length > 0 && (
+        <div
+          className="rv-diff"
+          tabIndex="0"
+          aria-label={`Diff for ${f.path} at ${lines(f.start_line, f.end_line)}`}
+        >
+          <div className="rv-diff-cap">
+            <GitPullRequest size={13} /> {f.path}
+          </div>
+          <table aria-label="Diff lines">
+            <thead className="rv-sr">
+              <tr>
+                <th>Old line</th>
+                <th>New line</th>
+                <th>Code</th>
+              </tr>
+            </thead>
+            <tbody>
+              {f.diff.map((row, i) => (
+                <tr
+                  key={i}
+                  className={
+                    (row.text.startsWith("+")
+                      ? "added"
+                      : row.text.startsWith("-")
+                        ? "removed"
+                        : "") + (row.affected ? " affected" : "")
+                  }
+                >
+                  <td>{row.old_line}</td>
+                  <td>{row.new_line}</td>
+                  <td>
+                    <pre>
+                      {row.text}
+                      {row.text_truncated ? "…" : ""}
+                    </pre>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <SuggestedFix text={f.suggested_fix} />
+      {f.evidence?.length > 0 && (
+        <details className="rv-evidence">
+          <summary>
+            <ChevronRight size={14} />
+            Supporting source evidence
+          </summary>
+          {f.evidence.map((e, i) => (
+            <section key={i}>
+              <div>
+                <code>
+                  {e.path} {lines(e.start, e.end)}
+                </code>
+                <small>
+                  {e.revision} · {e.sha?.slice(0, 7)}
+                </small>
+              </div>
+              {e.text && <pre>{e.text}</pre>}
+            </section>
+          ))}
+        </details>
+      )}
+    </article>
+  );
+}
+
+function ReviewFiles({ run }) {
+  const [selection, select] = useState(null);
+  const files = run.files;
+  const selected =
+    files.find((f) => f.path === selection) ||
+    files.find((f) => f.findings.length) ||
+    files[0];
+  const count = files.reduce((n, f) => n + f.findings.length, 0);
+  const total = run.changed_files ?? files.length;
+  return (
+    <>
+      <div className="rv-overview">
+        <div>
+          <MessageSquare size={17} />
+          <strong>{count}</strong> {count === 1 ? "finding" : "findings"}
+        </div>
+        <div>
+          <CheckCheck size={17} />
+          <strong>
+            {run.inspected_count ?? 0}
+            {run.changed_files != null && ` / ${total}`}
+          </strong>{" "}
+          files statically reviewed
+        </div>
+        {run.test_execution_status === "not_run" && <div>Tests not run</div>}
+      </div>
+      {run.status === "incomplete" && (
+        <div className="rv-banner" role="status">
+          <AlertCircle size={18} />
+          <div>
+            <strong>Review ended early</strong>
+            <p>{run.reason || "The review stopped before it could finish."}</p>
+          </div>
+        </div>
+      )}
+      {run.status === "completed" && !count && (
+        <div className="rv-clear">
+          <ShieldCheck size={18} />
+          <strong>Review complete with no findings.</strong>
+        </div>
+      )}
+      {files.length > 0 ? (
+        <div className="rv-workspace">
+          <nav className="rv-file-list" aria-label="Changed files">
+            <h4>
+              <Files size={15} />
+              Changed files
+            </h4>
+            {files.map((f) => (
+              <button
+                type="button"
+                key={f.path}
+                onClick={() => select(f.path)}
+                aria-current={f === selected ? "true" : undefined}
+              >
+                <FileCode2 size={15} />
+                <span>
+                  <b>{f.path.split("/").pop()}</b>
+                  {f.path.includes("/") && (
+                    <small>{f.path.slice(0, f.path.lastIndexOf("/"))}/</small>
+                  )}
+                  <small>
+                    {{ pending: "Pending", investigating: "Investigating", reviewed: "Reviewed", incomplete: "Incomplete" }[f.investigation]}{f.diff_fetched && !f.inspected ? " · Diff fetched" : ""}
+                  </small>
+                </span>
+                {f.findings.length > 0 && (
+                  <em aria-label={`${f.findings.length} findings`}>
+                    {f.findings.length}
+                  </em>
+                )}
+              </button>
+            ))}
+            {run.changed_files > files.length && (
+              <p>{run.changed_files - files.length} more files unavailable.</p>
+            )}
+          </nav>
+          <section className="rv-file-detail" aria-label="Selected file review">
+            <header>
+              <FileCode2 size={16} />
+              <strong>{selected.path}</strong>
+              <span>{selected.status}</span>
+            </header>
+            {selected.assessment && <p>{selected.assessment}</p>}
+            {selected.findings.map((f, i) => (
+              <Finding key={selected.path + ":" + i} finding={f} />
+            ))}
+            {!selected.findings.length && (
+              <p className="rv-file-empty">
+                {selected.inspected
+                  ? "No findings recorded for this file."
+                  : run.status === "running"
+                    ? "Reviewing changes. Findings will appear here."
+                    : "This file was not fully inspected."}
+              </p>
+            )}
+          </section>
+        </div>
+      ) : (
+        <p className="rv-file-empty">
+          {run.status === "running"
+            ? "Loading changed files…"
+            : total
+              ? "The changed-file list is unavailable for this review."
+              : "No changed files available."}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -81,6 +258,7 @@ export default function PullReview({ repo, pr }) {
   const key = "tortoise:review:" + base;
   const [run, setRun] = useState(null),
     [error, setError] = useState("");
+  const [traceConsent, setTraceConsent] = useState(false);
   const [consent, setConsent] = useState(false),
     [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
@@ -104,9 +282,13 @@ export default function PullReview({ repo, pr }) {
         }
         setRun(data);
         setError("");
-        if (data.status === "running") timer = setTimeout(load, 1500);
+        if (data.status === "running" || data.trace_pending)
+          timer = setTimeout(load, 1500);
       } catch (e) {
-        if (!ctl.signal.aborted) setError(e.message);
+        if (!ctl.signal.aborted) {
+          setRun(null);
+          setError(e.message);
+        }
       }
     }
     load();
@@ -124,6 +306,11 @@ export default function PullReview({ repo, pr }) {
         method: "POST",
         body: JSON.stringify({
           authorize_openai: consent,
+          ...(traceConsent &&
+            run.content_capture_available && { authorize_trace_content: true }),
+          ...(run.embedding_providers?.includes("voyage") && {
+            authorize_voyage: consent,
+          }),
           limits: run.limits,
           base: run.base.commit_sha,
           head: run.head.commit_sha,
@@ -142,172 +329,140 @@ export default function PullReview({ repo, pr }) {
     setRun(null);
     setError("");
     setConsent(false);
+    setTraceConsent(false);
     setReload((v) => v + 1);
   }
   const prepared = run?.status === "prepared",
     active = run?.status === "running";
+  const StatusIcon = active
+    ? LoaderCircle
+    : run?.status === "incomplete"
+      ? AlertCircle
+      : prepared
+        ? Clock3
+        : Check;
   return (
     <section className="review-panel">
-      <p>
-        {repo.name} · #{pr.number}
-      </p>
-      <h3>{run?.title || pr.title}</h3>
+      <header className="rv-head">
+        <div className="rv-byline">
+          <span>
+            <GitPullRequest size={16} />
+            {repo.name} <b>#{pr.number}</b>
+          </span>
+          {run && (
+            <span role="status" className={"rv-status " + run.status}>
+              <StatusIcon size={14} />
+              {statusLabels[run.status]}
+            </span>
+          )}
+        </div>
+        <h3>{run?.title || pr.title}</h3>
+        {run?.summary && <p className="rv-summary">{run.summary}</p>}
+        {run && (
+          <div className="rv-revisions">
+            <code>
+              {run.base.commit_sha.slice(0, 7)} →{" "}
+              {run.head.commit_sha.slice(0, 7)}
+            </code>
+            {run.changed_files != null && (
+              <span>
+                · {run.changed_files} changed{" "}
+                {run.changed_files === 1 ? "file" : "files"}
+              </span>
+            )}
+          </div>
+        )}
+      </header>
       {error && (
-        <p role="alert">
-          {error}{" "}
+        <div role="alert" className="rv-banner">
+          <AlertCircle size={16} />
+          <span>{error}</span>
           <button
-            className="btn"
+            className="rv-link"
             disabled={busy}
             onClick={() => setReload((v) => v + 1)}
           >
             Retry
           </button>
-        </p>
+        </div>
       )}
       {!run && !error && (
-        <p role="status">Checking repository access and pinning commits…</p>
+        <p role="status">Checking access to this pull request…</p>
       )}
-      {run && (
-        <>
+      {prepared && (
+        <div className="rv-approval">
+          <h4>Review these changes</h4>
           <p>
-            <code>
-              {run.base.commit_sha.slice(0, 8)} →{" "}
-              {run.head.commit_sha.slice(0, 8)}
-            </code>{" "}
-            · {run.changed_files ?? "Unknown number of"} changed files
+            Maximum cost for this run{" "}
+            <strong>
+              $
+              {run.limits.cost_usd.toLocaleString("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 15,
+              })}
+            </strong>
           </p>
-          {prepared ? (
-            <>
-              <h4>Review allowance</h4>
-              <p>Model · {run.model}</p>
-              <p>
-                Up to <strong>{dollars(run.limits.cost_usd)}</strong> for model
-                calls and query embeddings combined.
-              </p>
-              <p>
-                {run.limits.iterations} model turns · {run.limits.tool_calls}{" "}
-                tool calls · {run.limits.tokens.toLocaleString()} tokens ·{" "}
-                {run.limits.seconds} seconds
-              </p>
-              <label className="review-consent">
-                <input
-                  type="checkbox"
-                  checked={consent}
-                  onChange={(e) => setConsent(e.target.checked)}
-                />
-                I authorize sending this PR’s description, diffs, retrieved
-                source and search queries to OpenAI within this allowance.
-              </label>
-              <button
-                className="btn primary"
-                disabled={!consent || busy}
-                onClick={start}
-              >
-                {busy ? "Starting…" : "Start paid review"}
-              </button>
-              {error && (
-                <button className="btn" onClick={prepareAgain} disabled={busy}>
-                  Prepare current revision
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              <h4 role="status">
-                {active
-                  ? run.reason
-                  : run.status === "incomplete"
-                    ? "Incomplete review"
-                    : run.findings.length
-                      ? "Review complete"
-                      : "Review complete · No findings"}
-              </h4>
-              {!active && run.reason && <p>{run.reason}</p>}
-              <div className="review-metrics">
-                <span>
-                  <b>
-                    {run.inspected.length} / {run.changed_files ?? "?"}
-                  </b>
-                  files inspected
-                </span>
-                <span>
-                  <b>
-                    {(run.usage?.input_tokens || 0) +
-                      (run.usage?.output_tokens || 0)}
-                  </b>
-                  tokens used
-                </span>
-                <span>
-                  <b>{dollars(run.usage?.cost_usd)}</b>usage cost
-                </span>
-                <span>
-                  <b>{Math.round(run.duration)} s</b>elapsed
-                </span>
-              </div>
-              {!!run.usage?.reserved_tokens && (
-                <p>
-                  Pending or unconfirmed usage · up to{" "}
-                  {run.usage.reserved_tokens} tokens /{" "}
-                  {dollars(run.usage.reserved_usd)}
-                </p>
-              )}
-              {run.findings.map((f, i) => (
-                <article key={i} className="review-finding">
-                  <small>
-                    {f.severity.toUpperCase()} · {f.revision} · {f.path} · lines{" "}
-                    {f.start_line}–{f.end_line}
-                  </small>
-                  <h4>{f.issue}</h4>
-                  <p>{f.impact}</p>
-                  <pre>{f.source.text}</pre>
-                  <p>
-                    <strong>Suggested fix</strong> {f.suggested_fix}
-                  </p>
-                  <p>
-                    Evidence{" "}
-                    {f.evidence_ids.map((id) => (
-                      <button
-                        key={id}
-                        className="btn"
-                        onClick={() => {
-                          const el = document.getElementById("evidence-" + id);
-                          if (el) {
-                            el.open = true;
-                            el.scrollIntoView({ block: "nearest" });
-                          }
-                        }}
-                      >
-                        {id}
-                      </button>
-                    ))}
-                  </p>
-                </article>
-              ))}
-              <h4>Investigation · {run.calls.length} tool calls</h4>
-              {run.calls.map((call) => (
-                <ToolCall key={call.id} call={call} />
-              ))}
-              {run.manifest?.length > 0 && (
-                <details className="review-call">
-                  <summary>Changed files</summary>
-                  {run.manifest.map((f, i) => (
-                    <p key={f.path}>
-                      {run.inspected.includes(i)
-                        ? "Inspected"
-                        : "Partial or unread"}{" "}
-                      · {f.path}
-                    </p>
-                  ))}
-                </details>
-              )}
-              {!active && (
-                <button className="btn" onClick={prepareAgain}>
-                  Prepare another review
-                </button>
-              )}
-            </>
+          <details>
+            <summary>Execution limits</summary>
+            <p>
+              {run.limits.seconds} seconds · {run.limits.iterations} model turns
+              · {run.limits.tool_calls} tool calls ·{" "}
+              {run.limits.tokens.toLocaleString()} tokens
+            </p>
+          </details>
+          <label className="review-consent">
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+            />
+            <span>
+              I authorize sending this PR’s description, diffs, retrieved source
+              and queries to OpenAI within this allowance.
+              {run.embedding_providers?.includes("voyage") &&
+                " I also authorize sending uncached semantic queries to Voyage AI."}
+            </span>
+          </label>
+          {run.content_capture_available && (
+            <label className="review-consent">
+              <input
+                type="checkbox"
+                checked={traceConsent}
+                onChange={(e) => setTraceConsent(e.target.checked)}
+              />
+              Send redacted prompts, model answers, source excerpts, tool
+              queries and results for this review to the configured Langfuse
+              project.
+            </label>
           )}
-        </>
+          <button
+            className="btn primary"
+            disabled={!consent || busy}
+            onClick={start}
+          >
+            {busy ? "Starting…" : "Start paid review"}
+          </button>
+          {error && (
+            <button className="rv-link" onClick={prepareAgain} disabled={busy}>
+              Prepare current revision
+            </button>
+          )}
+        </div>
+      )}
+      {run && !prepared && <ReviewFiles key={run.id} run={run} />}
+      {run && !prepared && (
+        <footer className="rv-footer">
+          {!active && (
+            <button className="btn" onClick={prepareAgain}>
+              Review again
+            </button>
+          )}
+          {run.trace_url && (
+            <a href={run.trace_url} target="_blank" rel="noopener noreferrer">
+              View execution trace in Langfuse <ExternalLink size={12} />
+            </a>
+          )}
+        </footer>
       )}
     </section>
   );
