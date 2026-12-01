@@ -6,18 +6,32 @@ import re
 import secrets
 import sqlite3
 import time
+from dataclasses import replace
 from functools import lru_cache
 from threading import Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, redirect, request, send_from_directory
+from flask import Flask, g, has_request_context, jsonify, redirect, request, send_from_directory
 
 from observability.tracing import Operation, Outcome, configure, operation, trace_reference
 from .ingestion.service import Ingestion, Repository
 from .knowledge.service import Knowledge
+from .knowledge.evaluation import evaluate
 from .knowledge.enrichment import Settings
+from .retrieval.lexical.routes import routes as lexical_routes
+from .retrieval.lexical.service import LexicalService
+from .retrieval.relational.indexer import KnowledgeFiles
+from .retrieval.relational.service import RelationalService
+from .review_agent.jobs import ReviewJobs
+from .review_agent.routes import routes as review_routes
+from .review_tools import bind_pull_request
+from .retrieval.relational.routes import routes as relational_routes
+from .retrieval.lexical.source import KnowledgeSource
+from .retrieval.semantic.budget import Budget
+from .retrieval.semantic.service import SemanticService
+from .retrieval.semantic.routes import routes as semantic_routes
 from . import PROJECT_ROOT
 from .demo import REPOS, pulls
 from .session_store import SessionStore, session_digest
@@ -120,7 +134,8 @@ def github(path, token, *, params=None):
                                     headers=headers, params=params, timeout=15)
             call.http_status = resp.status_code
             if resp.status_code == 401:
-                sessions.revoke(session_cookie())
+                if has_request_context():
+                    sessions.revoke(session_cookie())
                 raise ApiError("Your GitHub session has expired. Reconnect your account.", 401)
             if resp.status_code in (403, 429):
                 raise ApiError("GitHub limited this request. Check repository access or try again later.", resp.status_code)
@@ -160,7 +175,7 @@ def callback():
             auth.outcome = Outcome.UPSTREAM_ERROR
             return redirect("/?connect=failed")
         auth.user_ref = trace_reference("user", user.get("id"))
-        return issue(redirect("/"), {"token": token, "user": user["login"], "user_ref": auth.user_ref}, 8 * 3600)
+        return issue(redirect("/"), {"token": token, "user": user["login"], "github_id": user.get("id"), "user_ref": auth.user_ref}, 8 * 3600)
 
 
 @app.post("/auth/logout")
@@ -290,7 +305,8 @@ def ingestion_repository(repo_id, token):
             or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", name)
             or name.split("/")[1] in {".", ".."} or not isinstance(branch, str) or not branch):
         raise ApiError("GitHub returned incomplete repository details.", 502)
-    return Repository(repo_id, name, branch, f"https://github.com/{name}.git")
+    description = data.get("description")
+    return Repository(repo_id, name, branch, f"https://github.com/{name}.git", description if isinstance(description, str) else "")
 
 
 @app.route("/api/repositories/<int:repo_id>/ingestion", methods=["GET", "POST"])
@@ -324,8 +340,23 @@ def repository_ingestion(repo_id):
     )})
 
 
-@app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])
-def repository_knowledge(repo_id):
+def may_increase_budget(identity, token):
+    admins = os.getenv("TORTOISE_KB_BUDGET_ADMIN_IDS", "").split(",")
+    allowed = {value.strip() for value in admins if value.strip().isdigit()}
+    if not allowed:
+        return False
+    # Older signed-in sessions predate storage of the immutable GitHub account ID.
+    grants = identity.setdefault("ingestion_access", {})
+    account = identity.get("github_id") or grants.get("github_id")
+    if account is None:
+        user, _ = github("/user", token)
+        account = user.get("id")
+        if type(account) is int:
+            grants["github_id"] = account
+    return type(account) is int and str(account) in allowed
+
+
+def knowledge_access(repo_id, historical=False):
     identity = session()
     token = identity.get("token")
     if not token:
@@ -339,25 +370,99 @@ def repository_knowledge(repo_id):
     if not repo or not repo["commit_sha"]:
         raise ApiError("Sync this repository first.", 409)
     sha = repo["commit_sha"]
+    if historical:
+        sha = request.args.get("sha", sha)
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+            raise ApiError("Invalid commit SHA.", 400)
     grant = ("contents", repo_id, sha)
     with lock:
-        expires = identity.get("ingestion_access", {}).get(grant, 0)
+        expires, name, description = identity.get("ingestion_access", {}).get(grant, (0, "", ""))
     if starting or expires <= time.monotonic():
         remote = ingestion_repository(repo_id, token)
         github(f"/repos/{remote.name}/git/commits/{sha}", token)
         with lock:
-            identity.setdefault("ingestion_access", {})[grant] = time.monotonic() + 30
+            name, description = remote.name, remote.description
+            identity.setdefault("ingestion_access", {})[grant] = (time.monotonic() + 30, name, description)
     try:
-        config = Settings.load(repo_id)
+        config = replace(Settings.load(repo_id), repository_name=name, project_description=description)
     except (TypeError, ValueError, AttributeError):
         raise ApiError("Check the knowledge base settings and model pricing on the server.", 503)
+    mode = request.args.get("mode", config.mode)
+    context_mode = request.args.get("context", config.context_mode)
+    if mode not in ("individual", "grouped") or context_mode not in ("minimal", "additional"):
+        raise ApiError("Unknown enrichment experiment.", 400)
+    config = replace(config, mode=mode, context_mode=context_mode)
+    return identity, sha, config
+
+
+lexical = LexicalService(KnowledgeSource(knowledge), ingestion.root / "lexical")
+app.register_blueprint(lexical_routes(lexical, lambda repo_id: knowledge_access(repo_id, historical=True)))
+semantic = SemanticService(KnowledgeSource(knowledge), ingestion.root / "semantic", Budget(knowledge), lexical)
+app.register_blueprint(semantic_routes(semantic, lambda repo_id: knowledge_access(repo_id, historical=True)))
+relational = RelationalService(KnowledgeFiles(knowledge), ingestion.root / "relational")
+app.register_blueprint(relational_routes(relational, lambda repo_id: knowledge_access(repo_id, historical=True)))
+
+def review_tools_for_pr(repo_id, number, *, approved_embedding_plans=()):
+    """Create a short-lived tool set for the signed-in caller. This is a server-side API."""
+    token = session().get("token")
+    if not token:
+        raise ApiError("Connect GitHub to inspect source.", 401)
+    return bind_pull_request(
+        repo_id, number, get_repository=lambda rid: ingestion_repository(rid, token),
+        github_get=lambda path, **kwargs: github(path, token, **kwargs)[0],
+        knowledge=knowledge, lexical=lexical, semantic=semantic, relational=relational,
+        approved_embedding_plans=approved_embedding_plans, discover_publications=True,
+    )
+
+
+
+
+
+def review_access():
+    identity = session()
+    if not identity.get("token"):
+        raise ApiError("Connect GitHub to review a pull request.", 401)
+    if request.method == "POST" and (not dashboard_request() or request.headers.get("Origin", ORIGIN) != ORIGIN):
+        raise ApiError("Invalid request.", 403)
+    return session_digest(session_cookie()), identity["token"], identity.get("user_ref")
+
+
+def review_read_access(context, token):
+    grants = session()["ingestion_access"]
+    for rev in (context.base, context.head):
+        key = ("review", rev.scope.repo, rev.scope.sha)
+        if grants.get(key, 0) <= time.monotonic():
+            github(f"/repos/{rev.name}/git/commits/{rev.scope.sha}", token)
+            grants[key] = time.monotonic() + 30
+
+
+app.register_blueprint(review_routes(ReviewJobs(), review_access, review_tools_for_pr, review_read_access))
+
+
+@app.route("/api/repositories/<int:repo_id>/knowledge", methods=["GET", "POST"])
+def repository_knowledge(repo_id):
+    identity, sha, config = knowledge_access(repo_id)
+    token = identity["token"]
+    starting = request.method == "POST"
     scope = repo_id, sha, config.strategy
     knowledge.initialize()
+    with knowledge.db.catalog.connection() as db:
+        config = knowledge.db.limits(repo_id, config, db)
     if starting:
         body = request.get_json(silent=True)
         if not isinstance(body, dict) or body.get("sha") != sha:
             raise ApiError("The synced revision changed. Reopen the knowledge base.", 409)
         action = body.get("action")
+        if action == "increase_budget":
+            if not may_increase_budget(identity, token):
+                raise ApiError("Budget administrator access required.", 403)
+            if "token_budget" not in body:
+                raise ApiError("Specify the token limit or explicitly select unlimited.", 400)
+            try:
+                knowledge.db.increase_limits(repo_id, config, body.get("token_budget"), body.get("cost_budget"))
+            except ValueError as exc:
+                raise ApiError(str(exc), 400)
+            return jsonify(updated=True)
         if action not in ("preview", "enrich"):
             raise ApiError("Unknown knowledge base action.", 400)
         authorized = body.get("authorize_openai_source") is True
@@ -365,13 +470,21 @@ def repository_knowledge(repo_id):
             if not authorized:
                 raise ApiError("Authorize sending this revision's source to OpenAI first.", 403)
             preview = knowledge.preview(scope, config)
+            if preview["status"] in ("indexing", "enriching"):
+                raise ApiError("A knowledge base job is already running for this repository.", 409)
             if (
-                body.get("plan") != preview["plan"]
-                or preview["status"] not in ("ready", "partial", "interrupted", "failed")
+                preview["status"] not in ("ready", "partial", "interrupted", "failed")
                 or preview["files"] != preview["parsed"] + preview["skipped"] + preview["parse_failures"]
             ):
-                raise ApiError("Build and inspect a dry run for this revision first.", 409)
-            if not os.getenv("OPENAI_API_KEY"):
+                raise ApiError("Build the local index for this revision before generating summaries.", 409)
+            if body.get("plan") != preview["plan"]:
+                return jsonify(
+                    code="stale_estimate",
+                    error="The reviewed estimate is out of date. Refresh the dashboard and review the current estimate.",
+                ), 409
+            if preview["budget_block_reason"]:
+                raise ApiError(preview["budget_block_reason"], 409)
+            if not (os.getenv("OPENAI_API_KEY") or "").strip():
                 raise ApiError("Configure OPENAI_API_KEY on the server first.", 503)
         if not knowledge.start(
             scope,
@@ -379,12 +492,14 @@ def repository_knowledge(repo_id):
             action,
             authorized=authorized,
             user_ref=identity.get("user_ref"),
-            repo_ref=trace_reference("repo", "github/" + repo["name"].casefold()),
+            repo_ref=trace_reference("repo", "github/" + config.repository_name.casefold()),
         ):
             raise ApiError("A knowledge base job is already running for this repository.", 409)
         return jsonify(accepted=True), 202
     if request.args.get("sha", sha) != sha:
         raise ApiError("The synced revision changed. Reopen the knowledge base.", 409)
+    if request.args.get("evaluation") == "1":
+        return jsonify(evaluate(knowledge.db, scope, config))
     if "chunk" in request.args:
         detail = knowledge.detail(scope, config, request.args["chunk"])
         if not detail:
@@ -392,13 +507,14 @@ def repository_knowledge(repo_id):
         return jsonify(detail)
     offset = max(0, min(request.args.get("offset", 0, type=int), 2**31))
     result = knowledge.preview(scope, config)
-    results = knowledge.db.chunks(
-        scope, config, " ORDER BY f.path,c.start_byte,c.id LIMIT 25 OFFSET ?", (offset,)
+    if result["summary_failures"]:
+        result["last_failure"] = knowledge.db.last_failure(scope, config)
+    result["can_increase_budget"] = may_increase_budget(identity, token)
+    result["provider_configured"] = bool((os.getenv("OPENAI_API_KEY") or "").strip())
+    result["matching_chunks"], result["items"] = knowledge.db.chunk_page(
+        scope, config, request.args.get("q", "").strip()[:200],
+        request.args.get("summarized") == "1", offset,
     )
-    result["items"] = [
-        {k: row[k] for k in ("id", "path", "symbol", "kind", "start_line", "end_line", "summary_status")}
-        for row in results
-    ]
     return jsonify(result)
 
 

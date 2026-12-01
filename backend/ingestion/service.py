@@ -19,6 +19,7 @@ class Repository:
     name: str
     default_branch: str
     remote: str
+    description: str = ""
 
 
 class Ingestion:

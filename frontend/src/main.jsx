@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import "./style.css";
+import PullReview from "./PullReview";
 import RepositoryIngestion from "./RepositoryIngestion";
 
 const pageSize = 6;
@@ -229,7 +230,7 @@ function age(value) {
   });
 }
 
-function PullRow({ pr }) {
+function PullRow({ pr, onReview }) {
   const [text, Icon] = statuses[pr.state];
   const color = [...pr.author].reduce((n, c) => n + c.charCodeAt(0), 0) % 6;
   return (
@@ -250,6 +251,7 @@ function PullRow({ pr }) {
           </div>
           <div className="pr-meta">
             <span>#{pr.number}</span>
+            {onReview && <button className="btn" onClick={() => onReview(pr)}>Review PR</button>}
             {pr.review_status && (
               <>
                 <i />
@@ -315,6 +317,7 @@ function App() {
   const [notice, setNotice] = useState(
     () => notices[new URLSearchParams(location.search).get("connect")] || "",
   );
+  const [reviewPR, setReviewPR] = useState(null);
   const demo = session && !session.user;
   const cursor = cursors.at(-1);
   const nextTrigger = useRef("initial_load");
@@ -622,7 +625,7 @@ function App() {
               <tbody>
                 {!busy &&
                   !err &&
-                  data?.items.map((pr) => <PullRow key={pr.number} pr={pr} />)}
+                  data?.items.map((pr) => <PullRow key={pr.number} pr={pr} onReview={!demo && repo ? p => setReviewPR({ repo, pr: p }) : null} />)}
               </tbody>
             </table>
             {(busy || err || !data?.items.length) && (
@@ -690,6 +693,9 @@ function App() {
           </div>
         </section>
       </main>
+      {reviewPR && <Modal title="Pull request review" close={() => setReviewPR(null)}>
+        <PullReview repo={reviewPR.repo} pr={reviewPR.pr}/>
+      </Modal>}
       {modal === "repos" && (
         <RepoPicker
           repos={repos}

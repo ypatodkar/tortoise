@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
+import { BookOpen, RefreshCw } from "lucide-react";
+import LexicalPlayground from "./LexicalPlayground";
 import KnowledgeInspector from "./KnowledgeInspector";
 
 const stages = {
@@ -85,6 +87,7 @@ export default function RepositoryIngestion({ repo, demo, connect }) {
   return (
     <>
     <section className="ingestion" aria-label="Repository knowledge base">
+      <span className="kb-launch-icon"><BookOpen size={21} /></span>
       <div>
         <strong>Repository knowledge base</strong>
         <div role="status">{error || details || (demo ? "Connect GitHub to enable a repository." : result ? "Enable to clone and index the tracked file metadata." : "Loading status…")}</div>
@@ -95,9 +98,10 @@ export default function RepositoryIngestion({ repo, demo, connect }) {
         </small>}
       </div>
       {error && <button className="btn" onClick={() => setRefresh(n => n + 1)}>Refresh status</button>}
-      <button className="btn primary" onClick={enable} disabled={busy || active || (!demo && !result && !error)}>{label}</button>
+      <button className={ready ? "btn" : "btn primary"} onClick={enable} disabled={busy || active || (!demo && !result && !error)}>{ready && <RefreshCw size={14} />}{label}</button>
+    {result?.commit_sha && !demo && <KnowledgeInspector key={result.commit_sha} repo={repo} sha={result.commit_sha} branch={result.default_branch} />}
+    {result?.commit_sha && !demo && <LexicalPlayground key={repo.id + result.commit_sha} repo={repo} sha={result.commit_sha} />}
     </section>
-    {result?.commit_sha && !demo && <KnowledgeInspector key={result.commit_sha} repo={repo} sha={result.commit_sha} />}
     </>
   );
 }
