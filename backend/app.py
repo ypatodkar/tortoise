@@ -524,7 +524,9 @@ def repository_knowledge(repo_id):
 
 
 @app.route("/")
-def index():
+@app.route("/context-retrieval")
+@app.route("/context-retrieval/<path:_>")
+def index(_=None):
     return send_from_directory(FRONTEND_DIST, "index.html")
 
 
