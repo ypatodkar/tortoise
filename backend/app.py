@@ -20,6 +20,7 @@ from .ingestion.service import Ingestion, Repository
 from .knowledge.service import Knowledge
 from .knowledge.evaluation import evaluate
 from .knowledge.enrichment import Settings
+from .retrieval.context_benchmarks import routes as context_benchmark_routes
 from .retrieval.lexical.routes import routes as lexical_routes
 from .retrieval.lexical.service import LexicalService
 from .retrieval.relational.indexer import KnowledgeFiles
@@ -401,6 +402,10 @@ semantic = SemanticService(KnowledgeSource(knowledge), ingestion.root / "semanti
 app.register_blueprint(semantic_routes(semantic, lambda repo_id: knowledge_access(repo_id, historical=True)))
 relational = RelationalService(KnowledgeFiles(knowledge), ingestion.root / "relational")
 app.register_blueprint(relational_routes(relational, lambda repo_id: knowledge_access(repo_id, historical=True)))
+# Results of the offline benchmark on public open-source repositories. Anyone can view them.
+app.register_blueprint(context_benchmark_routes(
+    PROJECT_ROOT / (os.getenv("TORTOISE_CONTEXT_BENCH_DIR") or "benchmarks/context-retrieval/work")))
+
 
 def review_tools_for_pr(repo_id, number, *, approved_embedding_plans=()):
     """Create a short-lived tool set for the signed-in caller. This is a server-side API."""
