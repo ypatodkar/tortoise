@@ -1,0 +1,5 @@
+# Pipeline check on three small repositories in three languages.
+ids = ["e989ba2d", "2fea5f6b", "b31d2f53"]
+workers = 3
+jev_cost_limit_usd = 0.50
+max_repo_cache_gb = 2
