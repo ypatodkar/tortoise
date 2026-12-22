@@ -1,0 +1,8 @@
+# The first 50 instances are the pilot's, so its paid scores are reused.
+# Spends nothing until a limit is given: --jev-cost-limit-usd 100
+# Estimates: about $83 with "jev" (every candidate), about $1.50 with only "hybrid".
+instances = 500
+workers = 4
+jev_cost_limit_usd = 0
+max_repo_cache_gb = 40
+min_free_disk_gb = 15
