@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FlaskConical,
   FolderGit2,
   GitBranch,
   GitMerge,
@@ -24,8 +25,10 @@ import {
 import "./style.css";
 import PullReview from "./PullReview";
 import RepositoryIngestion from "./RepositoryIngestion";
+import ContextRetrieval from "./ContextRetrieval";
 
 const pageSize = 6;
+const benchmarkPage = location.pathname === "/context-retrieval" || location.pathname.startsWith("/context-retrieval/");
 const statuses = {
   open: ["Open", GitPullRequest],
   closed: ["Closed", GitPullRequestClosed],
@@ -448,10 +451,16 @@ function App() {
             Tortoise
           </div>
           <span className="nav-line" />
-          <span className="nav">
-            <LayoutDashboard size={15} />
-            Dashboard
-          </span>
+          <nav className="nav" aria-label="Main">
+            <a href="/" aria-label="Dashboard" aria-current={benchmarkPage ? undefined : "page"}>
+              <LayoutDashboard size={15} />
+              <span>Dashboard</span>
+            </a>
+            <a href="/context-retrieval" aria-label="Context retrieval" aria-current={benchmarkPage ? "page" : undefined}>
+              <FlaskConical size={15} />
+              <span>Context retrieval</span>
+            </a>
+          </nav>
           <div className="top-right">
             {demo && (
               <span className="demo">
@@ -476,6 +485,11 @@ function App() {
           </div>
         </div>
       </header>
+      {benchmarkPage ? (
+        <main>
+          <ContextRetrieval />
+        </main>
+      ) : (
       <main>
         {notice && (
           <div className="notice" role="status">
@@ -693,6 +707,7 @@ function App() {
           </div>
         </section>
       </main>
+      )}
       {reviewPR && <Modal title="Pull request review" close={() => setReviewPR(null)}>
         <PullReview repo={reviewPR.repo} pr={reviewPR.pr}/>
       </Modal>}
