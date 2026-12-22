@@ -1,0 +1,247 @@
+diff --git a/diffctx/src/bench_export.rs b/diffctx/src/bench_export.rs
+new file mode 100644
+index 0000000..a5f9f33
+--- /dev/null
++++ b/diffctx/src/bench_export.rs
+@@ -0,0 +1,198 @@
++//! Tortoise benchmark export (additive; not part of upstream diffctx).
++//!
++//! Discovers and fragments ONCE, then scores that identical fragment list
++//! with each strategy and returns the raw relevance scores, before filtering,
++//! core packing and budget selection. diffctx's own selections are returned
++//! separately.
++
++use std::path::Path;
++use std::time::Instant;
++
++use anyhow::Result;
++use serde_json::{Value, json};
++
++use crate::config::limits::{DEFAULT_STOPPING_THRESHOLD, LIMITS, PPR};
++use crate::core::compute_seed_weights;
++use crate::filtering::apply_hunk_proximity_bonus;
++use crate::git;
++use crate::mode::{PipelineConfig, ScoringMode};
++use crate::pipeline::{compute_scored_state, select_with_params};
++use crate::ppr::personalized_pagerank;
++use crate::scoring::{BM25Scoring, ScoringStrategy};
++use crate::tokenizer::count_tokens;
++
++pub fn export_rankings(
++    root_dir: &Path,
++    diff_range: &str,
++    alpha: f64,
++    timeout: u64,
++    budgets: &[u32],
++) -> Result<Value> {
++    // EGO and PPR share the ensemble discovery (BM25 mode uses a different
++    // top_k), so EGO's universe is the common candidate set. EGO and PPR also
++    // score the same dependency graph, which dominates runtime, so it is built
++    // once here and charged to both.
++    let mut state =
++        compute_scored_state(root_dir, Some(diff_range), alpha, ScoringMode::Ego, timeout)?;
++    let root_buf = state.root_dir.clone();
++    let root = root_buf.as_path();
++    let hunks = git::parse_diff(root, Some(diff_range))?;
++    let seeds = compute_seed_weights(&hunks, &state.core_ids, &state.all_fragments);
++    let graph_ms = state.scoring_result.graph_build_ms;
++
++    // diffctx's own end-to-end selection (EGO, default tau) for direct comparison.
++    // Its budget covers the changed fragments too; "auto" is its default policy.
++    let pick = |out: &crate::render::DiffContextOutput| -> Vec<Value> {
++        out.fragments
++            .iter()
++            .map(|f| {
++                let content = f.content.as_deref().unwrap_or("");
++                json!({
++                    "path": f.path,
++                    "lines": f.lines,
++                    "changed": f.role.is_some(),
++                    "tokens": count_tokens(content) + LIMITS.overhead_per_fragment,
++                })
++            })
++            .collect()
++    };
++    let context_tokens = |picked: &[Value]| -> u32 {
++        picked
++            .iter()
++            .filter(|v| !v["changed"].as_bool().unwrap_or(false))
++            .map(|v| v["tokens"].as_u64().unwrap_or(0) as u32)
++            .sum()
++    };
++    let mut native = serde_json::Map::new();
++    let mut native_ms = serde_json::Map::new();
++    for budget in budgets.iter().map(|b| Some(*b)).chain([None]) {
++        let start = Instant::now();
++        let out = select_with_params(&state, budget, DEFAULT_STOPPING_THRESHOLD, false);
++        let key = budget.map_or("auto".to_string(), |b| b.to_string());
++        native_ms.insert(key.clone(), json!(start.elapsed().as_secs_f64() * 1000.0));
++        native.insert(key, json!(pick(&out)));
++    }
++
++    // The same selection under Tortoise's context rule: changed code is given to the
++    // reviewer and not charged, so the budget is raised by what diffctx spends on it,
++    // then lowered until the unchanged code it keeps fits the context budget.
++    let core_cost: u32 = state
++        .all_fragments
++        .iter()
++        .filter(|f| state.core_ids.contains(&f.id))
++        .map(|f| f.token_count + LIMITS.overhead_per_fragment)
++        .sum();
++    let mut native_context = serde_json::Map::new();
++    let mut native_context_ms = serde_json::Map::new();
++    for &b in budgets {
++        let start = Instant::now();
++        let mut allowed = b.saturating_add(core_cost);
++        let mut picked = Vec::new();
++        for _ in 0..6 {
++            picked = pick(&select_with_params(&state, Some(allowed), DEFAULT_STOPPING_THRESHOLD, false));
++            let used = context_tokens(&picked);
++            if used <= b {
++                break;
++            }
++            allowed = allowed.saturating_sub(used - b).max(1);
++            picked.clear();
++        }
++        native_context_ms.insert(b.to_string(), json!(start.elapsed().as_secs_f64() * 1000.0));
++        native_context.insert(b.to_string(), json!(picked));
++    }
++
++    let ego_depth = PipelineConfig::from_mode(ScoringMode::Ego).ego_depth;
++    let start = Instant::now();
++    std::hint::black_box(
++        state
++            .scoring_result
++            .graph
++            .ego_graph(&state.core_ids, ego_depth),
++    );
++    let ego_ms = start.elapsed().as_secs_f64() * 1000.0;
++
++    // Mirrors PPRScoring::score_and_filter up to (not including) filtering.
++    let start = Instant::now();
++    let ppr = personalized_pagerank(
++        &mut state.scoring_result.graph,
++        &state.core_ids,
++        alpha,
++        PPR.convergence_tolerance,
++        PPR.forward_blend,
++        Some(&seeds),
++    );
++    let mut ppr_scores = ppr.scores;
++    apply_hunk_proximity_bonus(
++        &mut ppr_scores,
++        &state.core_ids,
++        &state.all_fragments,
++        &hunks,
++    );
++    let ppr_ms = start.elapsed().as_secs_f64() * 1000.0;
++
++    let start = Instant::now();
++    let bm25 = BM25Scoring.score_and_filter(
++        &state.all_fragments,
++        &state.core_ids,
++        &hunks,
++        None,
++        None,
++        None,
++    );
++    let bm25_ms = start.elapsed().as_secs_f64() * 1000.0;
++
++    let timings = json!({
++        "ego": {"graph_build_ms": graph_ms, "rank_ms": ego_ms},
++        "ppr": {"graph_build_ms": graph_ms, "rank_ms": ppr_ms, "truncated": ppr.truncated},
++        "bm25": {"graph_build_ms": 0.0, "rank_ms": bm25_ms},
++    });
++    let runs = [
++        ("ego", &state.scoring_result.rel_scores),
++        ("ppr", &ppr_scores),
++        ("bm25", &bm25.rel_scores),
++    ];
++
++    let fragments: Vec<Value> = state
++        .all_fragments
++        .iter()
++        .map(|f| {
++            let path = Path::new(f.path());
++            let rel = path.strip_prefix(root).unwrap_or(path);
++            let scores: serde_json::Map<String, Value> = runs
++                .iter()
++                .map(|(name, s)| (name.to_string(), json!(s.get(&f.id).copied())))
++                .collect();
++            json!({
++                "path": rel.to_string_lossy().replace('\\', "/"),
++                "start_line": f.start_line(),
++                "end_line": f.end_line(),
++                "kind": f.kind.as_str(),
++                "symbol": f.symbol_name,
++                "tokens": f.token_count,
++                "content": f.content.as_ref(),
++                "is_core": state.core_ids.contains(&f.id),
++                "is_signature": f.kind.is_signature(),
++                "scores": scores,
++            })
++        })
++        .collect();
++
++    let h = state.heavy_latency_ms;
++    Ok(json!({
++        "fragments": fragments,
++        "native": native,
++        "native_ms": native_ms,
++        "native_context": native_context,
++        "native_context_ms": native_context_ms,
++        "scoring_ms": timings,
++        "discovery_ms": {
++            "parse_changed": h.parse_changed,
++            "universe_walk": h.universe_walk,
++            "discovery": h.discovery,
++            "parse_discovered": h.parse_discovered,
++            "tokenization": h.tokenization,
++        },
++        // diffctx's own EGO scoring inside the shared pass, for its end-to-end latency.
++        "diffctx_ms": {"graph_build": h.graph_build, "scoring": h.scoring},
++    }))
++}
+diff --git a/diffctx/src/lib.rs b/diffctx/src/lib.rs
+index f9274d6..2bc4827 100644
+--- a/diffctx/src/lib.rs
++++ b/diffctx/src/lib.rs
+@@ -1,4 +1,5 @@
+ pub mod analytics;
++pub mod bench_export;
+ pub mod candidate_files;
+ pub mod config;
+ pub mod core;
+diff --git a/diffctx/src/pybridge.rs b/diffctx/src/pybridge.rs
+index b408ee8..52f887e 100644
+--- a/diffctx/src/pybridge.rs
++++ b/diffctx/src/pybridge.rs
+@@ -752,10 +752,28 @@ fn graph_summary<'py>(
+     Ok(dict)
+ }
+ 
++/// Benchmark-only: raw per-strategy scores over one shared fragment set, as JSON.
++#[pyfunction]
++#[pyo3(signature = (root_dir, diff_range, alpha = DEFAULT_PPR_ALPHA, timeout = DEFAULT_PIPELINE_TIMEOUT_SECONDS, budgets = vec![]))]
++fn export_rankings(
++    py: Python<'_>,
++    root_dir: &str,
++    diff_range: &str,
++    alpha: f64,
++    timeout: u64,
++    budgets: Vec<u32>,
++) -> PyResult<String> {
++    let path = Path::new(root_dir);
++    py.detach(|| crate::bench_export::export_rankings(path, diff_range, alpha, timeout, &budgets))
++        .map(|v| v.to_string())
++        .map_err(map_pipeline_err)
++}
++
+ #[pymodule]
+ pub fn _diffctx(m: &Bound<'_, PyModule>) -> PyResult<()> {
+     m.add_function(wrap_pyfunction!(build_diff_context, m)?)?;
+     m.add_function(wrap_pyfunction!(compute_scored_state, m)?)?;
++    m.add_function(wrap_pyfunction!(export_rankings, m)?)?;
+     m.add_function(wrap_pyfunction!(select_with_params, m)?)?;
+     m.add_class::<PyScoredState>()?;
+     m.add_function(wrap_pyfunction!(get_language_for_file, m)?)?;
