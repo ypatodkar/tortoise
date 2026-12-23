@@ -1,0 +1,39 @@
+# Confirmation of "ppr_jev" (PPR + Jev) on the 249 changes of the 500 where RRF + Jev never ran.
+#
+# Pre-registered before any result on these changes is seen (fixed 2026-12-22):
+#   Primary:   ppr_jev minus ppr, recall of unchanged context at 8K, repository-clustered 95% CI.
+#   Secondary: ppr_jev minus hybrid@200, same metric and budget.
+#   Claim "PPR + Jev is better" only if both differences are positive and significant after Holm
+#   correction across the two (clustered bootstrap, p < 0.05).
+#   Offline estimate from the validation cohort (exploratory, made after seeing it):
+#     +6.2 pts vs PPR [+2.7, +9.2], +7.4 pts vs RRF + Jev top 200 [+3.1, +12.3].
+#
+# These changes are unseen for this question: the local strategies' results on them are in the
+# expansion report, but no Jev score, and so no result of either Jev strategy, exists for them.
+# 186 of them have unchanged gold context.
+#   python: 133 from 17 repositories
+#   typescript: 30 from 6 repositories
+#   javascript: 29 from 7 repositories
+#   go: 22 from 5 repositories
+#   c: 12 from 3 repositories
+#   rust: 10 from 5 repositories
+#   java: 8 from 4 repositories
+#   cpp: 5 from 4 repositories
+#
+# Run in its own workdir, so the expansion's ledger and results stay apart:
+#   --workdir work-confirm   (copy work/contextbench_verified.parquet into it first)
+# The Jev cap covers that workdir's ledger only, which starts at $0.
+ids = ["1ac60ce9", "1e842312", "39769692", "49f4a0f4", "538e9f59", "5dc9809e", "5e659108", "7b474035", "8bffb1b1", "8f9042e3", "9a7be8ba", "f9bb5442", "4a37a167", "6a4e21e9", "8ebb764e", "bca55dea", "e43d9aa5", "03f04397", "0498ad7f", "0b78ed50", "0e3febd0", "0f79e39c", "1384380d", "1b8cfbf9", "250649eb", "2a889a1d", "3d1b3145", "3deeea9c", "3e2d031f", "52c152ba", "6d48775e", "8d23605c", "d129d52f", "ed8db47d", "ff0cfab5", "07d7817b", "14da06bc", "2bd87230", "5eea2978", "6ba3d94b", "747c7f60", "8b7cc5e0", "ef567ef1", "2d9d9f71", "2f838a18", "3d4cfa9c", "838d3d25", "a98dbc6f", "bd81816f", "cbea412a", "eea782b2", "0e4346f7", "1b6e3d94", "1cadcb7d", "2dc6f037", "3a4062fe", "3be02163", "908342f0", "92158fba", "ae8b362a", "c363219b", "04b981d7", "04c51be7", "05c9e61e", "1ff281e5", "2fb50735", "3cb539ec", "41a5a6f5", "5eee261d", "6a14056a", "73fc043b", "7958c8a7", "7c41997b", "898aa1de", "8d0f55cd", "9bdfae2c", "c8b82135", "40a717e5", "720b4d92", "997c7afd", "d3c56cc5", "39a9746b", "4eb0e647", "593287ea", "7b6185af", "e31ec45c", "31f13b61", "36b8c9ee", "450d75e0", "462b957d", "53ca6a30", "5b2cf9bb", "5ec14acf", "6ebb54dc", "71253eae", "739b23db", "81c5c6fa", "84fdadf0", "89932d58", "95b4abc1", "9c878ad5", "d9d9c3a6", "e2b70931", "e6efdd87", "0006beec", "01527b89", "05a89a66", "0b74a2c7", "0eecae1e", "0f3c174a", "1409977d", "16c72e4c", "186c0af4", "1ad7449c", "1ae3c3bd", "1c5aa714", "1efc2b51", "20294df2", "220feee3", "2ab7d0fc", "2c34be8a", "2ccbdc72", "30065f19", "3146e19b", "3185b834", "34e61891", "35f76ab1", "3b4c72f1", "3c7d37b7", "3d378646", "3e44d93a", "3f745086", "42ae5e9f", "497d4650", "4d321c4a", "4f130690", "4f685b8e", "4fb8fc10", "51e329de", "51f3cc91", "5555e84c", "58d0e27a", "5c1509d5", "60bc9e86", "67699b64", "6cf8c11d", "6f3e4cd9", "71f348da", "726ccefd", "7439767b", "7489fdd8", "765e5e14", "7ccc36b7", "80c9776a", "83fd3b37", "88e1ffd3", "8c647f3a", "8f9e4358", "90532e38", "90f381a2", "914c325d", "91e36e16", "93721db4", "96afaad2", "9b321036", "9ea965a5", "a14d0e2e", "a375715a", "abb9b8b0", "abfdb2c5", "ac705f35", "b10492be", "b91692e0", "bc1c666f", "bc999af3", "bdec299d", "bebfd692", "c923cfa8", "c9656d7a", "ce7f17a5", "cecff61c", "d0723f55", "d105d187", "d3bf673c", "deb49033", "e2250ebc", "e97ac668", "e989ba2d", "ebf021d0", "ec6fdd6e", "f3695f8d", "f8da42bc", "fb07ed8b", "108b2d38", "11e78a8d", "1ad00901", "1e29a469", "21086305", "463d4713", "4d090fc6", "63513ada", "7e3e2bb9", "8cc426dd", "9c9b931e", "9d623e73", "c017c9ba", "d6eb75d7", "e21304a6", "f4541fb1", "17a093c8", "4a329645", "674464fb", "8bb50331", "9e2901b5", "b4302840", "c0e4893c", "ebb79d55", "57ad5598", "016ce55c", "023915d6", "0cf27f56", "158909b8", "214ce29d", "31f7341a", "380568e9", "3bb9721e", "5acd9675", "64a006b0", "6ef81275", "70acfaad", "84e0afe2", "dbd7cde5", "e3c9c53c", "ea5a4764", "ed58622a", "07098661", "41cd3842", "d520ba22", "15589352", "16d1ff7a", "27393dd8", "3864c137", "48468065", "48e5846a", "52180d42", "6688f2d9", "7827bc22", "7d106697", "7dfdbbd1"]
+instances = 249
+hybrid_ids = ["1ac60ce9", "1e842312", "39769692", "49f4a0f4", "538e9f59", "5dc9809e", "5e659108", "7b474035", "8bffb1b1", "8f9042e3", "9a7be8ba", "f9bb5442", "4a37a167", "6a4e21e9", "8ebb764e", "bca55dea", "e43d9aa5", "03f04397", "0498ad7f", "0b78ed50", "0e3febd0", "0f79e39c", "1384380d", "1b8cfbf9", "250649eb", "2a889a1d", "3d1b3145", "3deeea9c", "3e2d031f", "52c152ba", "6d48775e", "8d23605c", "d129d52f", "ed8db47d", "ff0cfab5", "07d7817b", "14da06bc", "2bd87230", "5eea2978", "6ba3d94b", "747c7f60", "8b7cc5e0", "ef567ef1", "2d9d9f71", "2f838a18", "3d4cfa9c", "838d3d25", "a98dbc6f", "bd81816f", "cbea412a", "eea782b2", "0e4346f7", "1b6e3d94", "1cadcb7d", "2dc6f037", "3a4062fe", "3be02163", "908342f0", "92158fba", "ae8b362a", "c363219b", "04b981d7", "04c51be7", "05c9e61e", "1ff281e5", "2fb50735", "3cb539ec", "41a5a6f5", "5eee261d", "6a14056a", "73fc043b", "7958c8a7", "7c41997b", "898aa1de", "8d0f55cd", "9bdfae2c", "c8b82135", "40a717e5", "720b4d92", "997c7afd", "d3c56cc5", "39a9746b", "4eb0e647", "593287ea", "7b6185af", "e31ec45c", "31f13b61", "36b8c9ee", "450d75e0", "462b957d", "53ca6a30", "5b2cf9bb", "5ec14acf", "6ebb54dc", "71253eae", "739b23db", "81c5c6fa", "84fdadf0", "89932d58", "95b4abc1", "9c878ad5", "d9d9c3a6", "e2b70931", "e6efdd87", "0006beec", "01527b89", "05a89a66", "0b74a2c7", "0eecae1e", "0f3c174a", "1409977d", "16c72e4c", "186c0af4", "1ad7449c", "1ae3c3bd", "1c5aa714", "1efc2b51", "20294df2", "220feee3", "2ab7d0fc", "2c34be8a", "2ccbdc72", "30065f19", "3146e19b", "3185b834", "34e61891", "35f76ab1", "3b4c72f1", "3c7d37b7", "3d378646", "3e44d93a", "3f745086", "42ae5e9f", "497d4650", "4d321c4a", "4f130690", "4f685b8e", "4fb8fc10", "51e329de", "51f3cc91", "5555e84c", "58d0e27a", "5c1509d5", "60bc9e86", "67699b64", "6cf8c11d", "6f3e4cd9", "71f348da", "726ccefd", "7439767b", "7489fdd8", "765e5e14", "7ccc36b7", "80c9776a", "83fd3b37", "88e1ffd3", "8c647f3a", "8f9e4358", "90532e38", "90f381a2", "914c325d", "91e36e16", "93721db4", "96afaad2", "9b321036", "9ea965a5", "a14d0e2e", "a375715a", "abb9b8b0", "abfdb2c5", "ac705f35", "b10492be", "b91692e0", "bc1c666f", "bc999af3", "bdec299d", "bebfd692", "c923cfa8", "c9656d7a", "ce7f17a5", "cecff61c", "d0723f55", "d105d187", "d3bf673c", "deb49033", "e2250ebc", "e97ac668", "e989ba2d", "ebf021d0", "ec6fdd6e", "f3695f8d", "f8da42bc", "fb07ed8b", "108b2d38", "11e78a8d", "1ad00901", "1e29a469", "21086305", "463d4713", "4d090fc6", "63513ada", "7e3e2bb9", "8cc426dd", "9c9b931e", "9d623e73", "c017c9ba", "d6eb75d7", "e21304a6", "f4541fb1", "17a093c8", "4a329645", "674464fb", "8bb50331", "9e2901b5", "b4302840", "c0e4893c", "ebb79d55", "57ad5598", "016ce55c", "023915d6", "0cf27f56", "158909b8", "214ce29d", "31f7341a", "380568e9", "3bb9721e", "5acd9675", "64a006b0", "6ef81275", "70acfaad", "84e0afe2", "dbd7cde5", "e3c9c53c", "ea5a4764", "ed58622a", "07098661", "41cd3842", "d520ba22", "15589352", "16d1ff7a", "27393dd8", "3864c137", "48468065", "48e5846a", "52180d42", "6688f2d9", "7827bc22", "7d106697", "7dfdbbd1"]
+confirmatory = true
+strategies = ["ego", "ppr", "bm25", "rrf", "hybrid", "ppr_jev"]
+hybrid_shortlists = [100, 200]
+budgets = [4000, 8000, 16000]
+pilot_budget = 8000
+validation_budget = 8000
+jev_cost_limit_usd = 2.00
+workers = 3
+rayon_threads = 3
+max_repo_cache_gb = 20
+min_free_disk_gb = 15
