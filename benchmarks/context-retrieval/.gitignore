@@ -1,0 +1,5 @@
+.venv/
+work/
+.env
+work-*/
+*.log

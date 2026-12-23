@@ -1,0 +1,6 @@
+# Local models for the "semantic" and "bm25_semantic" strategies, and numpy for the report's statistics.
+# Installed by setup.sh unless SKIP_LOCAL_MODELS=1. Aider runs in its own environment through `uv`.
+numpy>=1.26
+torch>=2.5
+sentence-transformers>=3.3
+transformers>=4.48
