@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronRight, FileDiff, GitBranch, Layers } from "lucide-react";
 import { BudgetControl, Legend, Stack, about, count, percent, shortId } from "./contextUi";
+import { loadChange } from "./resultsSource";
 
 const place = (x) => `${x.path}:${x.start}–${x.end}`;
 const where = (x) => (x.changed_file ? "Changed file" : "Other file");
@@ -89,12 +90,8 @@ export default function ContextInspector({ report, id, budget, strategy: wanted,
     [all, setAll] = useState(false);
   useEffect(() => {
     const ctl = new AbortController();
-    fetch(`/api/benchmarks/context-retrieval/${report.fingerprint}/${encodeURIComponent(id)}`, { signal: ctl.signal })
-      .then(async (r) => {
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw Error(d.error || "This change could not be loaded.");
-        setData(d.instance);
-      })
+    loadChange(report.fingerprint, id, ctl.signal)
+      .then(setData)
       .catch((e) => !ctl.signal.aborted && setError(e.message));
     return () => ctl.abort();
   }, [report.fingerprint, id]);

@@ -3,10 +3,10 @@ import { FlaskConical } from "lucide-react";
 import ContextInspector from "./ContextInspector";
 import ContextResults from "./ContextResults";
 import { mergeConfirmation, mergeRescore } from "./resultsModel";
+import { changeFromUrl, pageHref, resultsUrl } from "./resultsSource";
 import "./context.css";
 import "./results.css";
 
-const BASE = "/context-retrieval";
 const THEME_KEY = "tortoise-results-theme";
 
 async function get(url, signal) {
@@ -19,7 +19,7 @@ async function get(url, signal) {
 function readUrl() {
   const q = new URLSearchParams(location.search);
   return {
-    id: decodeURIComponent(location.pathname.slice(BASE.length + 1)) || null,
+    id: changeFromUrl(),
     cohort: q.get("cohort"),
     budget: q.get("budget"),
     strategy: q.get("strategy"),
@@ -31,8 +31,7 @@ function href(id, state) {
   if (state.cohort) q.set("cohort", state.cohort);
   if (id && state.budget) q.set("budget", state.budget);
   if (id && state.strategy) q.set("strategy", state.strategy);
-  const s = q.toString();
-  return (id ? `${BASE}/${encodeURIComponent(id)}` : BASE) + (s ? "?" + s : "");
+  return pageHref(id, q);
 }
 
 /* Light, dark or the system's choice. The results page is dark-ready; the per-change inspector
@@ -80,7 +79,7 @@ export default function ContextRetrieval() {
   useEffect(() => {
     document.title = "Tortoise · Context retrieval results";
     const ctl = new AbortController();
-    get("/api/benchmarks/context-retrieval", ctl.signal)
+    get(resultsUrl, ctl.signal)
       .then((d) => setData({ report: d.report, confirmation: d.confirmation || null, rescore: d.rescore || null }))
       .catch((e) => !ctl.signal.aborted && setError(e.message));
     const back = () => setUrl(readUrl());
@@ -145,15 +144,11 @@ export default function ContextRetrieval() {
         </p>
       </div>,
     );
-  // A change is read from the run that holds every strategy shown for its cohort: the confirmation
-  // run for held-out changes, the re-scored run (same changes, with PPR + Jev added) for cohorts it
-  // extends, otherwise the main run.
+  // A change is read from the run that holds every strategy shown for it: the confirmation run for
+  // held-out changes, otherwise the re-scored run (the main run's changes, every selection identical,
+  // with PPR + Jev added), or the main run where there is none.
   const inspected =
-    state.cohort === "confirmation" && data.confirmation
-      ? data.confirmation
-      : report.rescore?.cohorts.includes(state.cohort) && data.rescore
-        ? data.rescore
-        : report;
+    state.cohort === "confirmation" && data.confirmation ? data.confirmation : report.rescore && data.rescore ? data.rescore : report;
   if (state.id)
     return (
       <div className="cx">
