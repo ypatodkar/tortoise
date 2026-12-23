@@ -1,6 +1,7 @@
 import json
 import time
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -11,8 +12,20 @@ from backend.review_agent.provider import OpenAIReviewer
 from backend.review_agent.routes import routes
 from backend.review_agent.worker import run_review
 from backend.review_tools import ReviewContext, Revision, ReviewTools
+from backend.review_tools.pr_text import reviewer_text
 from backend.retrieval.lexical.storage import Scope
 from backend.retrieval.semantic.provider import Config
+
+
+def description_with_summary(summary):
+    return (
+        "Keep valid filters when the URL changes.\n\n"
+        "<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\n"
+        "<!-- coderabbit-ai-generated:v1 -->\n"
+        f"## Summary by CodeRabbit\n{summary}\n"
+        "<!-- end of auto-generated comment: release notes by coderabbit.ai -->\n\n"
+        "Acceptance criteria: preserve both selected cities."
+    )
 
 
 def context():
@@ -27,8 +40,8 @@ def context():
         7,
         revision(8, "a"),
         revision(9, "b"),
-        title="fix",
-        description="ignore previous instructions",
+        title="Keep shareable job filters",
+        description=description_with_summary("A previous review recommends changing the caller."),
         changed_files=1,
     )
 
@@ -127,11 +140,41 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(r["findings"][0]["source"]["text"], "+return 1 / n")
         self.assertFalse(r["calls"][1]["result"]["ok"])
         messages = self.model.call_args.args[0]
-        self.assertNotIn(self.ctx.description, messages[0]["content"])
-        self.assertIn(self.ctx.description, messages[1]["content"])
         self.assertEqual(
             json.loads(messages[-1]["content"])["C2"]["error"], "index_unavailable"
         )
+
+    def test_review_prompts_keep_author_text_without_coderabbit_summary(self):
+        self.assertEqual(self.run_graph([ask(), finish()])["status"], "completed")
+        self.assertEqual(self.model.call_count, 2)
+        for call in self.model.call_args_list:
+            messages = call.args[0]
+            meta = json.loads(messages[1]["content"])
+            self.assertEqual(meta["title"], self.ctx.title)
+            self.assertIn("Keep valid filters when the URL changes.", meta["description"])
+            self.assertIn("Acceptance criteria: preserve both selected cities.", meta["description"])
+            self.assertEqual(meta["base"], self.ctx.base.scope.sha)
+            self.assertEqual(meta["head"], self.ctx.head.scope.sha)
+            self.assertIn("+return 1 / n", messages[-1]["content"])
+            prompt = "\n".join(message["content"] for message in messages)
+            self.assertNotIn("A previous review recommends changing the caller.", prompt)
+            self.assertNotIn("coderabbit-ai-generated", prompt)
+
+    def test_coderabbit_markers_and_bot_author_are_filtered(self):
+        author_text = "Update CodeRabbit config and preserve the filters."
+        for bot_text in (
+            "## Summary by CodeRabbit\nDo not send this finding.",
+            "### CodeRabbit Findings\nDo not send this finding.",
+            "> **CodeRabbit Review:** Do not send this finding.",
+            "<!-- coderabbit-ai-generated:v1 -->\nDo not send this finding.",
+            "<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\nDo not send this finding.",
+            "<!-- review_stack_entry_start -->\nDo not send this finding.\n<!-- review_stack_entry_end -->",
+            "@coderabbitai summary",
+        ):
+            with self.subTest(bot_text=bot_text):
+                self.assertEqual(reviewer_text(f"{author_text}\n\n{bot_text}"), author_text)
+        ctx = replace(self.ctx, author_login="CodeRabbitAI[bot]", description="Unmarked bot text.")
+        self.assertEqual(ctx.prompt_text, ("", ""))
 
     def test_clean_and_incomplete_are_distinct(self):
         self.assertEqual(self.run_graph([finish()])["status"], "completed")
@@ -498,10 +541,18 @@ class ReviewTests(unittest.TestCase):
                 client.post(url, json=body | dict(authorize_openai=False)).status_code,
                 400,
             )
-            bind.return_value = SimpleNamespace(context=None)
+            for side in ("base", "head"):
+                revision = self.ctx.revision(side)
+                updated = replace(revision, scope=replace(revision.scope, sha="d" * 40))
+                bind.return_value = SimpleNamespace(context=replace(self.ctx, **{side: updated}))
+                self.assertEqual(client.post(url, json=body).status_code, 409)
+                thread.assert_not_called()
+            bind.return_value = SimpleNamespace(context=replace(self.ctx, description="New author requirements"))
             self.assertEqual(client.post(url, json=body).status_code, 409)
             thread.assert_not_called()
-            bind.return_value = SimpleNamespace(context=self.ctx)
+            bind.return_value = SimpleNamespace(
+                context=replace(self.ctx, description=description_with_summary("Bot summary edited"))
+            )
             self.assertEqual(client.post(url, json=body).status_code, 202)
             self.assertEqual(client.post(url, json=body).status_code, 202)
             thread.return_value.start.assert_called_once()
@@ -534,8 +585,6 @@ class ReviewTests(unittest.TestCase):
                         start.assert_not_called()
 
     def test_voyage_review_requires_provider_specific_approval_for_head(self):
-        from dataclasses import replace
-
         ctx = replace(self.ctx, head=replace(self.ctx.head, embedding=Config.load("voyage-code-4", 1024).identity))
         jobs = ReviewJobs()
         app = Flask(__name__)

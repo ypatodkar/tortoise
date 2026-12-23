@@ -1,8 +1,9 @@
 """Server-owned authorization boundary. Bind only scopes derived from an authorized PR."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from backend.retrieval.lexical.storage import Scope
+from .pr_text import reviewer_text
 
 
 def object_id(value):
@@ -42,9 +43,11 @@ class ReviewContext:
     head: Revision
     approved_embedding_plans: frozenset[str] = frozenset()
 
-    title: str = ""
-    description: str = ""
+    # Compare the text shared with the model separately from these raw display fields.
+    title: str = field(default="", compare=False)
+    description: str = field(default="", compare=False)
     changed_files: int | None = None
+    author_login: str = field(default="", compare=False)
 
     def __post_init__(self):
         if type(self.pr_number) is not int or self.pr_number < 1:
@@ -53,3 +56,9 @@ class ReviewContext:
 
     def revision(self, role):
         return {"base": self.base, "head": self.head}[role]
+
+    @property
+    def prompt_text(self):
+        if self.author_login.casefold() == "coderabbitai[bot]":
+            return "", ""
+        return reviewer_text(self.title)[:220], reviewer_text(self.description)[:700]

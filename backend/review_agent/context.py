@@ -213,9 +213,10 @@ def messages(state, ctx, system, final_reason):
     # Keep the handles for the active files visible even in a large comparison.
     current = {entry.get("file_index") for entry in packet.values()}
     changes.sort(key=lambda c: (c["index"] not in current, c["investigation"] == "reviewed"))
+    title, description = ctx.prompt_text
     meta = dict(
-        title=ctx.title[:220],
-        description=ctx.description[:700],
+        title=title,
+        description=description,
         base=ctx.base.scope.sha,
         head=ctx.head.scope.sha,
         changed_files=ctx.changed_files,

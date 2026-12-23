@@ -63,6 +63,7 @@ def bind_pull_request(
         number, revision(pr["base"]), revision(pr["head"]), frozenset(approved_embedding_plans),
         title=(pr.get("title") or "")[:512], description=(pr.get("body") or "")[:8000],
         changed_files=pr.get("changed_files"),
+        author_login=(pr.get("user") or {}).get("login") or "",
     )
     return ReviewTools(
         context, lexical, semantic, relational, ReviewSource(context, knowledge, github_get)
