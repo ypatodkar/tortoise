@@ -1,0 +1,18 @@
+# 50-instance pilot: find the best hybrid configuration on quality, cost and latency.
+# EGO, PPR, BM25, diffctx's own selection, RRF and RRF + Jev (shortlists of 25, 50, 100 and 200)
+# run on all 50. Full Jev scores every candidate, so it runs only on the 10 instances below.
+instances = 50
+workers = 3
+strategies = ["ego", "ppr", "bm25", "diffctx", "rrf", "hybrid", "jev"]
+hybrid_shortlists = [25, 50, 100, 200]
+budgets = [2000, 4000, 8000]
+# The cap covers every Jev request ever made from this workdir, including earlier runs.
+jev_cost_limit_usd = 5.00
+max_repo_cache_gb = 20
+
+# Fixed before the run with `python -m context_retrieval pick --config configs/pilot50.toml`:
+# at least one per language, the rest by share, spread across patch sizes. No gold is used.
+#   1a760e52 python 4 lines      13b74fcf python 9      faa6b3ac python 14     aaf309d2 python 102
+#   6da325be typescript 9        c6d3e230 javascript 4  45da4482 c 171         7c9ef76c cpp 254
+#   be0b5fff java 3              37f525d2 rust 10
+jev_ids = ["1a760e52", "13b74fcf", "faa6b3ac", "aaf309d2", "6da325be", "c6d3e230", "45da4482", "7c9ef76c", "be0b5fff", "37f525d2"]
