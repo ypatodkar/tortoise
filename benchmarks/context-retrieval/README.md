@@ -183,6 +183,21 @@ echo "TYPESAFE_API_KEY=..." > .env
 
 After an interruption, run the same command again. To continue on another machine, first download the results with `aws s3 sync s3://your-bucket/context-retrieval work`. Upload only while no run is active. Terminate the instance and delete its volume when you finish.
 
+## Publish the results site
+
+The results page also builds as a standalone static site, published at
+https://ypatodkar.github.io/tortoise/. It reads `work/`, `work-confirm/` and `work-pprjev/` and
+never writes to them; local paths in error messages are shortened to `~/` in the published copy.
+
+```sh
+cd frontend
+npm run build:results            # dist-results/: the page, data/results.json and the change files
+npm run preview:results          # check it at http://localhost:4173/tortoise/
+```
+
+Publish by committing the contents of `frontend/dist-results/` to the `gh-pages` branch. GitHub
+Pages serves that branch. Set `RESULTS_BASE` if the site lives at a path other than `/tortoise/`.
+
 ## Tests
 
 ```sh
