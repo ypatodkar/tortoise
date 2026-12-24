@@ -167,6 +167,23 @@
   text-transform: uppercase;
   color: var(--cr-ink-2);
 }
+.cr-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 14px;
+  color: var(--cr-ink);
+  text-decoration: none;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.cr-back:hover {
+  text-decoration: underline;
+}
+.cr-back svg {
+  width: 14px;
+  height: 14px;
+}
 .cr-sub {
   max-width: 720px;
   color: var(--cr-ink-2);

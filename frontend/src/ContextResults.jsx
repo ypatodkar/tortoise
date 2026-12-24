@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   BookOpen,
@@ -84,13 +85,20 @@ const shortLabel = (l) => l.replace("RRF + Jev, top ", "Jev top ").replace("BM25
    Header
    ========================================================================================= */
 
-function Header({ report, theme, setTheme }) {
+function Header({ report, theme, setTheme, summary }) {
   const cost = report.cost;
   const repos = new Set(report.instances.map((i) => i.repo)).size;
   return (
     <header className="cr-head">
       <div>
-        <p className="cr-eyebrow">Context-retrieval benchmark · final results</p>
+        <p className="cr-eyebrow">
+          {summary ? (
+            <a className="cr-back" href={summary.href} onClick={summary.onClick}>
+              <ArrowLeft aria-hidden="true" /> Summary
+            </a>
+          ) : null}
+          Context-retrieval benchmark · full evidence
+        </p>
         <h1>Which code should Tortoise show a reviewer next to a pull request?</h1>
         <p className="cr-sub">
           A reviewer, or an LLM, needs more than the diff to judge a change. We tested {report.order.filter((s) => s !== "ppr_jev").length}{" "}
@@ -2273,12 +2281,12 @@ function Glossary({ report }) {
    Page
    ========================================================================================= */
 
-export default function ContextResults({ report, cohort, setCohort, open, hrefFor, theme, setTheme }) {
+export default function ContextResults({ report, cohort, setCohort, open, hrefFor, theme, setTheme, summary }) {
   const f = useMemo(() => findings(report), [report]);
   return (
     <div className={`cr cr-cohort-${cohort}`}>
       <TipProvider>
-        <Header report={report} theme={theme} setTheme={setTheme} />
+        <Header report={report} theme={theme} setTheme={setTheme} summary={summary} />
         <CohortBar report={report} cohort={cohort} setCohort={setCohort} />
         <Scoreboard report={report} cohort={cohort} setCohort={setCohort} />
         <Verdict report={report} f={f} setCohort={setCohort} />

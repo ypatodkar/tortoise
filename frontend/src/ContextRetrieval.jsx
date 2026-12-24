@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { FlaskConical } from "lucide-react";
 import ContextInspector from "./ContextInspector";
 import ContextResults from "./ContextResults";
+import ResultsSummary from "./ResultsSummary";
 import { mergeConfirmation, mergeRescore } from "./resultsModel";
 import { changeFromUrl, pageHref, resultsUrl } from "./resultsSource";
 import "./context.css";
@@ -164,9 +165,35 @@ export default function ContextRetrieval() {
         />
       </div>
     );
+  // The summary is the landing view; any cohort in the address means the full evidence page.
+  const home = pageHref(null, new URLSearchParams());
+  if (!url.cohort)
+    return (
+      <ResultsSummary
+        report={report}
+        theme={theme}
+        setTheme={setTheme}
+        details={{
+          href: href(null, state),
+          onClick: (e) => {
+            e.preventDefault();
+            navigate({}, true);
+          },
+        }}
+      />
+    );
   return (
     <ContextResults
       report={report}
+      summary={{
+        href: home,
+        onClick: (e) => {
+          e.preventDefault();
+          history.pushState(null, "", home);
+          scrollTo(0, 0);
+          setUrl(readUrl());
+        },
+      }}
       cohort={state.cohort}
       setCohort={(c) => navigate({ cohort: c, budget: report.cohorts[c].budget })}
       open={(id) => navigate({ id, budget: report.cohorts[state.cohort].budget }, true)}
