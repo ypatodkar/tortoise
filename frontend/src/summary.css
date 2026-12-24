@@ -169,6 +169,14 @@
 .cs-whisker::after {
   right: 0;
 }
+.cs-bar-added .cs-bar-name,
+.cs-bar-added .cs-bar-v {
+  font-weight: 700;
+}
+.cs-bar-added .cs-bar-track {
+  outline: 1px dashed var(--cr-ink-2);
+  outline-offset: 1px;
+}
 .cs-bar-v {
   text-align: right;
   font-variant-numeric: tabular-nums;

@@ -20,8 +20,11 @@ function Tile({ value, label, sub, hero }) {
   );
 }
 
-/* Step 1: every strategy on the unseen validation changes. Bars from zero, whisker = 95% CI. */
-function Ranking({ report, rows, n }) {
+/* Step 1: every strategy on the unseen validation changes. Bars from zero, whisker = 95% CI.
+   The combination (built after this step, so exploratory here) is drawn in place, set apart. */
+function Ranking({ rows, added, n }) {
+  const isNew = (s) => added.includes(s);
+  const base = rows.filter((r) => !isNew(r.s)).length;
   const tip = useTipProps();
   const table = (
     <SortTable
@@ -29,7 +32,7 @@ function Ranking({ report, rows, n }) {
       rowKey={(r) => r.s}
       initial={{ key: "recall", desc: true }}
       columns={[
-        { key: "name", label: "Strategy", left: true, render: (r) => short(r.label) },
+        { key: "name", label: "Strategy", left: true, render: (r) => short(r.label) + (isNew(r.s) ? " (built after step 1)" : "") },
         { key: "recall", label: "Found", value: (r) => r.recall, render: (r) => pct(r.recall) },
         { key: "ci", label: "95% CI", render: (r) => ciPct(r.ci) },
         { key: "cost", label: "Cost / change", value: (r) => r.cost, ascending: true, render: (r) => usd(r.cost) },
@@ -41,21 +44,21 @@ function Ranking({ report, rows, n }) {
     <Panel
       id="cs-step1"
       question="Step 1"
-      title={`${rows.length} strategies, ${int(n)} unseen changes`}
+      title={`${base} strategies${base < rows.length ? " + PPR + Jev" : ""}, ${int(n)} unseen changes`}
       table={table}
       foot={
         <span className="cs-legend">
           <Key tone="s1">PPR</Key>
           <Key tone="s2">Jev top 200</Key>
-          <span>combined in step 2</span>
+          {base < rows.length && <Key tone="s3">PPR + Jev, built after step 1</Key>}
         </span>
       }
     >
       <div className="cs-bars" role="list">
         {rows.map((r) => (
-          <div key={r.s} className="cs-bar-row" role="listitem">
+          <div key={r.s} className={"cs-bar-row" + (isNew(r.s) ? " cs-bar-added" : "")} role="listitem">
             <span className="cs-bar-name">{short(r.label)}</span>
-            <span className="cs-bar-track" {...tip({ title: r.label, rows: [{ value: pct(r.recall), label: `95% CI ${ciPct(r.ci)}` }, { value: usd(r.cost), label: "per change" }] }, `${r.label}: ${pct(r.recall)}`)}>
+            <span className="cs-bar-track" {...tip({ title: r.label + (isNew(r.s) ? " · built after step 1" : ""), rows: [{ value: pct(r.recall), label: `95% CI ${ciPct(r.ci)}` }, { value: usd(r.cost), label: "per change" }] }, `${r.label}: ${pct(r.recall)}`)}>
               <i className={`cs-bar cr-fill-${tone(r.s)}`} style={{ width: r.recall * 100 + "%" }} />
               <u className="cs-whisker" style={{ left: r.ci[0] * 100 + "%", width: (r.ci[1] - r.ci[0]) * 100 + "%" }} />
             </span>
@@ -119,7 +122,9 @@ function Groups({ id, step, title, groups, labels, note }) {
 
 export default function ResultsSummary({ report, theme, setTheme, details }) {
   const f = useMemo(() => findings(report), [report]);
-  const val = useMemo(() => leaderboard(report, "validation", exploratory(report, "validation")), [report]);
+  const added = useMemo(() => exploratory(report, "validation"), [report]);
+  const val = useMemo(() => leaderboard(report, "validation", added), [report, added]);
+  const all = useMemo(() => leaderboard(report, "validation"), [report]);
   const C = f.conf;
   const repos = new Set(report.instances.map((i) => i.repo)).size;
   const labels = Object.fromEntries(TRIO.map((s) => [s, short(report.labels[s])]));
@@ -170,7 +175,7 @@ export default function ResultsSummary({ report, theme, setTheme, details }) {
         )}
 
         <div className="cs-grid">
-          <Ranking report={report} rows={val.rows} n={val.cohort.with_context} />
+          <Ranking rows={all.rows} added={added} n={all.cohort.with_context} />
           {C && (
             <div className="cs-stack">
               <Groups
