@@ -218,3 +218,34 @@ test("re-scored run adds PPR + Jev to the first 250 and leaves every other numbe
   }
   assert.equal(m.mergeRescore(report, null), report);
 });
+
+test("summary scope helpers reproduce the report's held-out numbers from per-change scores", { skip: !(report && confirmation && rescore) && "reports not present" }, async () => {
+  const m = await import("../src/resultsModel.js");
+  const merged = m.mergeConfirmation(m.mergeRescore(report, rescore), confirmation);
+  const C = merged.cohorts.confirmation;
+  // Won / lost / tied and the paired difference match the report's pairwise at the cohort budget.
+  for (const base of ["ppr", "rrf", "bm25", "ego", "hybrid@200"]) {
+    const p = m.paired(merged, "confirmation", "ppr_jev", base, C.budget);
+    const r = C.pairwise[`ppr_jev|${base}`];
+    assert.deepEqual([p.n, p.wins, p.losses, p.ties], [r.n, r.wins, r.losses, r.ties], base);
+    near(p.delta, r.delta, 1e-9);
+  }
+  // Group means match the report's by_language and by_size.
+  const g = m.gainByGroup(m.paired(merged, "confirmation", "ppr_jev", "ppr", C.budget));
+  for (const [mine, theirs] of [
+    [g.language, C.by_language],
+    [g.size, C.by_size],
+  ])
+    for (const t of theirs) {
+      const x = mine.find((y) => y.label === t.label);
+      assert.ok(x, t.label);
+      assert.equal(x.n, t.with_context, t.label);
+      near(x.a, t.recall.ppr_jev, 1e-9);
+      near(x.b, t.recall.ppr, 1e-9);
+    }
+  // The leaderboard at another budget reads that budget's entries.
+  const lb = m.leaderboardAt(merged, "confirmation", 16000);
+  near(lb.rows.find((r) => r.s === "ppr").recall, C.leaderboard.ppr.budgets[16000].recall.mean, 1e-12);
+  // PPR + Jev at 8K matches PPR at 16K once rounded; it does not beat PPR at 8K with 4K.
+  assert.deepEqual(m.halfBudget(merged, "confirmation", "ppr_jev", "ppr").map((h) => h.small), [8000]);
+});

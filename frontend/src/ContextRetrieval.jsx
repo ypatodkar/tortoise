@@ -175,11 +175,19 @@ export default function ContextRetrieval() {
         setTheme={setTheme}
         details={{
           href: href(null, state),
+          data: resultsUrl,
           onClick: (e) => {
             e.preventDefault();
             navigate({}, true);
           },
         }}
+        changeLink={(id, cohort, budget, strategy) => ({
+          href: href(id, { cohort, budget, strategy }),
+          onClick: (e) => {
+            e.preventDefault();
+            navigate({ id, cohort, budget, strategy }, true);
+          },
+        })}
       />
     );
   return (

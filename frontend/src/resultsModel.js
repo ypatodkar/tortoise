@@ -476,3 +476,80 @@ export function scoreboard(report, key, budget) {
   rows.sort((x, y) => (y.recall ?? -1) - (x.recall ?? -1));
   return { rows, budget: b, headline, cohort: c };
 }
+
+/* -- Summary scope helpers -------------------------------------------------------------------
+   Simple views of the per-change scores (means, differences, counts, grouping), so the summary
+   can follow any budget and baseline. Intervals and p-values still come only from the report,
+   which computes them at each cohort's own budget. */
+
+/* The leaderboard of a cohort at another of its budgets. */
+export function leaderboardAt(report, key, budget, skip = []) {
+  const c = report.cohorts[key];
+  return leaderboard({ ...report, cohorts: { ...report.cohorts, [key]: { ...c, budget: String(budget) } } }, key, skip);
+}
+
+/* Strategy a against b on each change of a cohort that has a score for both, at one budget.
+   Won / lost / tied by exact comparison, as the report counts them. */
+export function paired(report, key, a, b, budget) {
+  const rows = [];
+  for (const i of report.instances) {
+    if (!i.cohorts.includes(key)) continue;
+    const x = i.recall[a]?.[budget],
+      y = i.recall[b]?.[budget];
+    if (x == null || y == null) continue;
+    rows.push({ id: i.id, repo: i.repo, language: i.language, changed_tokens: i.changed_tokens, a: x, b: y, d: x - y });
+  }
+  const n = rows.length;
+  return {
+    n,
+    rows,
+    delta: n ? rows.reduce((s, r) => s + r.d, 0) / n : null,
+    wins: rows.filter((r) => r.d > 0).length,
+    losses: rows.filter((r) => r.d < 0).length,
+    ties: rows.filter((r) => r.d === 0).length,
+  };
+}
+
+/* The report's change-size groups (changed-code tokens), labelled as the report labels them. */
+const SIZES = [
+  [0, 100],
+  [100, 400],
+  [400, 1600],
+  [1600, null],
+];
+const n0 = (v) => v.toLocaleString("en-US");
+export const sizeOf = (tokens) => {
+  const [lo, hi] = SIZES.find(([lo, hi]) => tokens >= lo && (hi == null || tokens < hi));
+  return hi == null ? `${n0(lo)}+` : !lo ? `under ${n0(hi)}` : `${n0(lo)}–${n0(hi - 1)}`;
+};
+export const SIZE_ORDER = SIZES.map(([lo]) => sizeOf(lo));
+
+/* Mean of a, of b and their difference within each language and each change size. */
+export function gainByGroup(pair) {
+  const group = (keyOf, order) => {
+    const m = new Map();
+    for (const r of pair.rows) {
+      const k = keyOf(r);
+      if (!m.has(k)) m.set(k, { label: k, n: 0, a: 0, b: 0, repos: new Set() });
+      const g = m.get(k);
+      g.n++;
+      g.a += r.a;
+      g.b += r.b;
+      g.repos.add(r.repo);
+    }
+    const out = [...m.values()].map((g) => ({ label: g.label, n: g.n, repos: g.repos.size, a: g.a / g.n, b: g.b / g.n, d: (g.a - g.b) / g.n }));
+    return order ? out.sort((x, y) => order.indexOf(x.label) - order.indexOf(y.label)) : out.sort((x, y) => y.n - x.n || x.label.localeCompare(y.label));
+  };
+  return { language: group((r) => r.language), size: group((r) => sizeOf(r.changed_tokens), SIZE_ORDER) };
+}
+
+/* Budgets at which a, with half the tokens, finds at least as much as b (both rounded to 0.1 pt). */
+export function halfBudget(report, key, a, b) {
+  const L = report.cohorts[key].leaderboard;
+  const at = (s, k) => L[s]?.budgets[k]?.recall.mean;
+  const r1 = (v) => Math.round(v * 1000);
+  const ks = report.budgets.map(Number);
+  return ks
+    .filter((k) => ks.includes(k * 2) && at(a, k) != null && at(b, k * 2) != null && r1(at(a, k)) >= r1(at(b, k * 2)))
+    .map((k) => ({ small: k, big: k * 2, a: at(a, k), b: at(b, k * 2) }));
+}

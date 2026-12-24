@@ -1,30 +1,41 @@
-/* The landing view of the results, laid out like a benchmark leaderboard and written for someone
-   who will check it: every number carries its sample, every interval says what it resamples, the
-   pre-registered test is shown whole, and the held-out test set is the default view.
-   Every figure comes from the report. The only arithmetic here is differences of means; intervals
-   and p-values are the report's. The Jev-only rankings (RRF + Jev, top 100/200) are left to the
-   full evidence page, except where the pre-registered test names one. */
-import React, { useMemo, useState } from "react";
-import { ArrowRight, Check, Download, Monitor, Moon, Sun, X } from "lucide-react";
-import { Key, Panel, Seg, SortTable, TipProvider, logScale, linear, useTipProps, useWidth } from "./resultsCharts";
-import { ciPct, ciPts, exploratory, findings, includesZero, int, kTokens, leaderboard, ms, pct, pts, pval, tone } from "./resultsModel";
-import { resultsUrl } from "./resultsSource";
+/* The landing view of the results. One sticky scope bar (dataset, budget, baseline) states the
+   scope once; four headline numbers keep their detail in popovers; a leaderboard; then three tabs
+   for the deeper views: trade-offs, subgroups, and the changes themselves.
+
+   Numbers come from the report. Means, differences, won / lost / tied counts and group means at
+   any budget are simple views of the per-change scores (tests check them against the report's
+   own figures). Intervals and p-values exist only where the report computed them, at each
+   cohort's own budget; elsewhere they read "—". The Jev-only rankings (RRF + Jev, top 100/200)
+   stay on the full evidence page, except where the pre-registered test names one. */
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Check, ChevronDown, Download, HelpCircle, Monitor, Moon, Sun, X } from "lucide-react";
+import { Key, Seg, SortTable, TipProvider, linear, logScale, useTip, useTipProps, useWidth } from "./resultsCharts";
+import { ciPct, ciPts, exploratory, findings, gainByGroup, halfBudget, includesZero, int, kTokens, leaderboardAt, ms, paired, pct, pts, pval } from "./resultsModel";
+import { loadChange } from "./resultsSource";
 import "./summary.css";
 
 const HIDE = ["hybrid@100", "hybrid@200"];
-const SMALL = 30; // the report's own rule: under 30 changes is exploratory
-const short = (l) => l.replace("BM25 + semantic (RRF)", "BM25 + semantic").replace(" (native)", "");
-const fill = (s) => `cr-fill-${tone(s)}`;
-const stroke = (s) => (tone(s) === "other" ? "var(--cr-other)" : `var(--cr-${tone(s)})`);
+const TOP = 5;
+const SMALL = 15;
+const COMBO = "ppr_jev";
+const short = (l) => (l || "").replace("BM25 + semantic (RRF)", "BM25 + semantic").replace(" (native)", "");
 const money = (v) => (v == null ? "—" : v === 0 ? "$0" : "$" + v.toFixed(4));
-const signed = (v, d = 1) => (v >= 0 ? "+" : "−") + Math.abs(v * 100).toFixed(d);
+const signed = (v, d = 1) => (v == null ? "—" : (v >= 0 ? "+" : "−") + Math.abs(v * 100).toFixed(d));
 const sec = (v) => (v == null ? "—" : v >= 10000 ? Math.round(v / 1000) + "\u00a0s" : ms(v));
+const pv = (p) => (p == null ? "—" : pval(p).startsWith("<") ? `p ${pval(p)}` : `p = ${pval(p)}`);
+const shortId = (id) => id.split("__").pop();
 
-/* The strategies no other strategy beats on both found and time: sorted by time, keep each that finds more. */
-function frontier(rows) {
+/* The combination is aqua, the chosen baseline blue, everything else grey, on every chart. */
+const useColors = (base) => useMemo(() => {
+  const tone = (s) => (s === COMBO ? "s3" : s === base ? "s1" : "other");
+  return { tone, fill: (s) => `cr-fill-${tone(s)}`, stroke: (s) => `var(--cr-${tone(s)})` };
+}, [base]);
+
+/* The strategies no other strategy beats on both found and time. */
+function frontier(rows, t) {
   const out = [];
   let best = -1;
-  for (const r of [...rows].sort((a, b) => a.p50 - b.p50))
+  for (const r of [...rows].filter((r) => r[t] != null).sort((a, b) => a[t] - b[t]))
     if (r.recall > best) {
       out.push(r);
       best = r.recall;
@@ -32,57 +43,61 @@ function frontier(rows) {
   return out;
 }
 
-function Tile({ value, label, sub, hero }) {
+function Card({ id, title, side, children, foot }) {
   return (
-    <div className={"cs-tile" + (hero ? " cs-hero" : "")}>
-      <b>{value}</b>
-      <span>{label}</span>
-      {sub && <small>{sub}</small>}
-    </div>
+    <section className="cr-panel cs-card" id={id} aria-labelledby={id + "-h"}>
+      <header className="cs-card-head">
+        <h3 id={id + "-h"}>{title}</h3>
+        {side}
+      </header>
+      {children}
+      {foot && <footer className="cr-panel-foot">{foot}</footer>}
+    </section>
   );
 }
 
-function Axis({ x, y, children, anchor = "middle", rotate }) {
+function Axis({ x, y, children, rotate }) {
   return (
-    <text x={x} y={y} textAnchor={anchor} className="cs-axis" transform={rotate ? `rotate(-90 ${x} ${y})` : undefined}>
+    <text x={x} y={y} textAnchor="middle" className="cs-axis" transform={rotate ? `rotate(-90 ${x} ${y})` : undefined}>
       {children}
     </text>
   );
 }
 
+/* -- Headline numbers: one figure and one line each; the rest in a popover ---------------------- */
+function Tile({ hero, value, label, info, children }) {
+  const tip = useTip();
+  const props = useTipProps();
+  return (
+    <div className={"cs-tile" + (hero ? " cs-hero" : "")} onPointerMove={(e) => tip.at(e.clientX, e.clientY, info)} onPointerLeave={tip.hide}>
+      <b>{value}</b>
+      <span>{label}</span>
+      {children}
+      <span className="cs-q" {...props(info, `Details: ${label}`)}>
+        <HelpCircle aria-hidden="true" />
+      </span>
+    </div>
+  );
+}
+
 /* -- Leaderboard ------------------------------------------------------------------------------ */
-function Board({ round }) {
+function Board({ scope, rows, added, vs, colors, baseLabel }) {
   const tip = useTipProps();
+  const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, TOP);
   let rank = 0;
   return (
-    <Panel
-      id="cs-board"
-      question={`Leaderboard · ${round.name}`}
-      title={`${round.rows.length} strategies · ${int(round.n)} changes`}
-      tight
-      foot={
-        <span className="cs-notes">
-          <span>
-            <b>Found</b> share of needed code (gold spans outside the diff) at least half inside the {kTokens(round.budget)}-token context
-          </span>
-          <span>
-            <b>vs PPR</b> paired difference, pts; grey when its 95% CI includes 0
-          </span>
-          <span>
-            <b>Precision</b> share of context tokens that are needed code
-          </span>
-          <span>
-            <b>Time</b> retrieval per change, median · 95th percentile; the tail is building the code graph
-          </span>
-        </span>
-      }
-    >
+    <section className="cr-panel cs-card" id="cs-board" aria-labelledby="cs-board-h">
+      <header className="cs-card-head">
+        <h3 id="cs-board-h">Leaderboard</h3>
+      </header>
       <div className="cs-scroll">
         <table className="cs-board">
           <colgroup>
             <col className="cs-c-rank" />
             <col className="cs-c-name" />
             <col />
+            <col className="cs-c-num" />
             <col className="cs-c-num" />
             <col className="cs-c-num" />
             <col className="cs-c-time" />
@@ -93,19 +108,19 @@ function Board({ round }) {
               <th className="cs-rank">#</th>
               <th className="cs-left">Strategy</th>
               <th className="cs-left">Found ↑ · 95% CI</th>
-              <th>vs PPR</th>
+              <th>vs {baseLabel}</th>
+              <th>Cross-file</th>
               <th>Precision</th>
               <th>Time p50 · p95</th>
               <th>API $ / change</th>
             </tr>
           </thead>
           <tbody>
-            {round.rows.map((r) => {
-              const late = round.added.includes(r.s);
-              const p = r.s === "ppr" ? null : round.pairwise[`${r.s}|ppr`];
-              const sig = p && !includesZero(p.cluster_ci);
+            {shown.map((r) => {
+              const late = added.includes(r.s);
+              const v = vs(r.s);
               return (
-                <tr key={r.s} className={(r.s === "ppr_jev" ? "cs-top" : "") + (late ? " cs-late" : "")}>
+                <tr key={r.s} className={(r.s === COMBO ? "cs-top" : "") + (late ? " cs-late" : "")}>
                   <td className="cs-rank">{late ? "–" : ++rank}</td>
                   <td className="cs-left cs-name">
                     {short(r.label)}
@@ -118,30 +133,31 @@ function Board({ round }) {
                   <td className="cs-left">
                     <span className="cs-cell">
                       <span className="cs-track" {...tip({ title: r.label, rows: [{ value: pct(r.recall), label: `95% CI ${ciPct(r.ci)}` }, { value: int(r.n), label: "changes" }] }, `${r.label}: ${pct(r.recall)}, 95% CI ${ciPct(r.ci)}`)}>
-                        <i className={fill(r.s)} style={{ width: r.recall * 100 + "%" }} />
-                        <u className="cs-whisker" style={{ left: r.ci[0] * 100 + "%", width: (r.ci[1] - r.ci[0]) * 100 + "%" }} />
+                        <i className={colors.fill(r.s)} style={{ width: r.recall * 100 + "%" }} />
+                        {r.ci && <u className="cs-whisker" style={{ left: r.ci[0] * 100 + "%", width: (r.ci[1] - r.ci[0]) * 100 + "%" }} />}
                       </span>
                       <b>{pct(r.recall)}</b>
                     </span>
                   </td>
                   <td
-                    className={p ? (sig ? "" : "cs-ns") : "cs-ref"}
-                    {...(p
+                    className={!v ? "cs-ref" : v.ci && includesZero(v.ci) ? "cs-ns" : ""}
+                    {...(v
                       ? tip(
                           {
-                            title: `${short(r.label)} − PPR`,
+                            title: `${short(r.label)} − ${baseLabel}`,
                             rows: [
-                              { value: pts(p.delta), label: `95% CI ${ciPts(p.cluster_ci)}` },
-                              { value: `${p.wins} / ${p.losses} / ${p.ties}`, label: "won / lost / tied" },
-                              { value: int(p.n), label: `changes · ${p.repositories} repos` },
+                              { value: pts(v.delta), label: v.ci ? `95% CI ${ciPts(v.ci)}` : `95% CI — (computed at ${kTokens(scope.home)} only)` },
+                              { value: `${v.wins} / ${v.losses} / ${v.ties}`, label: "won / lost / tied" },
+                              { value: int(v.n), label: "changes" },
                             ],
                           },
-                          `${r.label} minus PPR: ${pts(p.delta)}, 95% CI ${ciPts(p.cluster_ci)}`,
+                          `${r.label} minus ${baseLabel}: ${pts(v.delta)}`,
                         )
                       : {})}
                   >
-                    {p ? signed(p.delta) : "ref"}
+                    {v ? signed(v.delta) : "base"}
                   </td>
+                  <td>{pct(r.outside)}</td>
                   <td>{pct(r.token_precision)}</td>
                   <td className="cs-time">
                     {sec(r.p50)} <span>· {sec(r.p95)}</span>
@@ -153,52 +169,74 @@ function Board({ round }) {
           </tbody>
         </table>
       </div>
-    </Panel>
+      <footer className="cs-board-foot">
+        {rows.length > TOP && (
+          <button type="button" className="cs-more" aria-expanded={all} onClick={() => setAll(!all)}>
+            <ChevronDown aria-hidden="true" className={all ? "cs-flip" : ""} />
+            {all ? `Show top ${TOP}` : `Show all ${rows.length} strategies`}
+          </button>
+        )}
+        <details className="cs-defs">
+          <summary>Metric definitions</summary>
+          <dl>
+            <dt>Found</dt>
+            <dd>Share of needed code (ContextBench gold spans outside the diff) at least half inside the {kTokens(scope.budget)}-token context. Whisker: 95% CI, resampling whole repositories.</dd>
+            <dt>vs {baseLabel}</dt>
+            <dd>Mean per-change difference in points, on the changes both were scored on. Grey when its 95% CI includes 0; the report computes that interval at {kTokens(scope.home)} only.</dd>
+            <dt>Cross-file</dt>
+            <dd>Found, counting only needed code in files the change does not touch.</dd>
+            <dt>Precision</dt>
+            <dd>Share of context tokens that are needed code.</dd>
+            <dt>Time</dt>
+            <dd>Retrieval per change, median and 95th percentile. The tail is building the code graph for large repositories.</dd>
+            <dt>API $</dt>
+            <dd>Jev API spend per change. Compute is not priced.</dd>
+          </dl>
+        </details>
+      </footer>
+    </section>
   );
 }
 
-/* -- Trade-off: found against median retrieval time (log), with the frontier ------------------ */
-function Tradeoff({ round }) {
+/* -- Tab 1: trade-off and budgets --------------------------------------------------------------- */
+function Tradeoff({ rows, colors }) {
   const tip = useTipProps();
+  const [t, setT] = useState("p50");
   const [ref, w] = useWidth(520);
   const H = 300,
     m = { l: 54, r: 16, t: 16, b: 46 };
-  const front = frontier(round.rows);
+  const front = frontier(rows, t);
   const onFront = new Set(front.map((r) => r.s));
-  const x = logScale(100, 20000, m.l, w - m.r);
-  const y = linear(0, 0.7, H - m.b, m.t);
-  const nudge = { semantic: 13, bm25_semantic: -9 };
-  const table = (
-    <SortTable
-      caption="Needed code found against median retrieval time per change"
-      rowKey={(r) => r.s}
-      initial={{ key: "recall", desc: true }}
-      columns={[
-        { key: "name", label: "Strategy", left: true, render: (r) => short(r.label) },
-        { key: "recall", label: "Found", value: (r) => r.recall, render: (r) => pct(r.recall) },
-        { key: "p50", label: "Median time", value: (r) => r.p50, ascending: true, render: (r) => ms(r.p50) },
-        { key: "front", label: "On frontier", render: (r) => (onFront.has(r.s) ? "Yes" : "") },
-      ]}
-      rows={round.rows}
-    />
-  );
+  const x = logScale(100, t === "p50" ? 20000 : 300000, m.l, w - m.r);
+  const y = linear(0, 0.75, H - m.b, m.t);
+  const ticks = t === "p50" ? [100, 300, 1000, 3000, 10000] : [100, 1000, 10000, 100000];
   return (
-    <Panel
+    <Card
       id="cs-trade"
-      question={`Trade-off · ${round.name}`}
       title="Found vs time per change"
-      table={table}
+      side={
+        <Seg
+          label="Time"
+          hideLabel
+          value={t}
+          onChange={setT}
+          options={[
+            ["p50", "Typical", "Median retrieval time"],
+            ["p95", "Slowest 5%", "95th percentile: mostly building the code graph on large repositories"],
+          ]}
+        />
+      }
       foot={
         <span className="cs-legend">
           <Key tone="s3" shape="dot">PPR + Jev</Key>
-          <Key tone="s1" shape="dot">PPR</Key>
+          <Key tone="s1" shape="dot">Baseline</Key>
           <Key tone="other" shape="dot">Others</Key>
-          <span className="cs-legend-line">Frontier: nothing is both faster and better</span>
+          <span className="cs-legend-line">Frontier</span>
         </span>
       }
     >
       <div ref={ref} className="cs-svgwrap">
-        <svg width={w} height={H} role="img" aria-label="Scatter of needed code found against median retrieval time per change">
+        <svg width={w} height={H} role="img" aria-label="Scatter of needed code found against retrieval time per change">
           {[0, 0.2, 0.4, 0.6].map((v) => (
             <g key={v}>
               <line x1={m.l} x2={w - m.r} y1={y(v)} y2={y(v)} className="cs-gridline" />
@@ -207,13 +245,13 @@ function Tradeoff({ round }) {
               </text>
             </g>
           ))}
-          {[100, 300, 1000, 3000, 10000].map((v) => (
+          {ticks.map((v) => (
             <text key={v} x={x(v)} y={H - m.b + 18} textAnchor="middle" className="cs-tick">
-              {ms(v).replace(".0", "")}
+              {sec(v).replace(".0", "")}
             </text>
           ))}
           <Axis x={(m.l + w - m.r) / 2} y={H - 6}>
-            Median retrieval time per change (log scale)
+            {t === "p50" ? "Median" : "95th-percentile"} retrieval time per change (log scale)
           </Axis>
           <Axis x={14} y={(m.t + H - m.b) / 2} rotate>
             Needed code found
@@ -221,20 +259,21 @@ function Tradeoff({ round }) {
           <text x={m.l + 6} y={m.t + 4} className="cs-better">
             ↖ better
           </text>
-          <polyline className="cs-front" points={front.map((r) => `${x(r.p50)},${y(r.recall)}`).join(" ")} />
-          {[...round.rows]
-            .sort((a, b) => (tone(b.s) === "other") - (tone(a.s) === "other"))
+          <polyline className="cs-front" points={front.map((r) => `${x(r[t])},${y(r.recall)}`).join(" ")} />
+          {[...rows]
+            .filter((r) => r[t] != null)
+            .sort((a, b) => (colors.tone(b.s) === "other") - (colors.tone(a.s) === "other"))
             .map((r) => {
-              const cx = x(r.p50),
+              const cx = x(r[t]),
                 cy = y(r.recall),
-                named = onFront.has(r.s) || tone(r.s) !== "other";
-              const left = cx > w - 120;
+                named = onFront.has(r.s) || colors.tone(r.s) !== "other";
+              const left = cx > w - 130;
               return (
-                <g key={r.s} {...tip({ title: r.label, rows: [{ value: pct(r.recall), label: "found" }, { value: ms(r.p50), label: "median time" }, { value: sec(r.p95), label: "95th percentile" }] }, `${r.label}: ${pct(r.recall)} found, ${ms(r.p50)}`)} className="cs-pt">
+                <g key={r.s} {...tip({ title: r.label, rows: [{ value: pct(r.recall), label: "found" }, { value: ms(r.p50), label: "median" }, { value: sec(r.p95), label: "95th percentile" }] }, `${r.label}: ${pct(r.recall)}, ${sec(r[t])}`)} className="cs-pt">
                   <circle cx={cx} cy={cy} r="12" fill="transparent" />
-                  <circle cx={cx} cy={cy} r="6" style={{ fill: stroke(r.s) }} className="cs-dot" />
+                  <circle cx={cx} cy={cy} r="6" style={{ fill: colors.stroke(r.s) }} className="cs-dot" />
                   {named && (
-                    <text x={left ? cx - 11 : cx + 11} y={cy + 4 + (nudge[r.s] || 0)} textAnchor={left ? "end" : "start"} className={"cs-plabel" + (r.s === "ppr_jev" ? " cs-strong" : "")}>
+                    <text x={left ? cx - 11 : cx + 11} y={cy + 4} textAnchor={left ? "end" : "start"} className={"cs-plabel" + (r.s === COMBO ? " cs-strong" : "")}>
                       {short(r.label)}
                     </text>
                   )}
@@ -243,41 +282,55 @@ function Tradeoff({ round }) {
             })}
         </svg>
       </div>
-    </Panel>
+    </Card>
   );
 }
 
-/* -- Budget: found at 4K / 8K / 16K on the held-out set; 95% CIs on the two contenders ---------- */
-function Budgets({ report, C }) {
+function Budgets({ report, cohort, budget, base, baseLabel, colors }) {
   const tip = useTipProps();
   const [ref, w] = useWidth(420);
   const H = 300,
-    m = { l: 54, r: 104, t: 14, b: 46 };
-  const S = C.C.strategies.filter((s) => !HIDE.includes(s));
+    m = { l: 54, r: 112, t: 14, b: 46 };
+  const L = cohort.leaderboard;
+  const S = cohort.strategies.filter((s) => !HIDE.includes(s));
   const B = report.budgets;
-  const at = (s, b) => C.C.leaderboard[s].budgets[b].recall;
-  const val = (s, b) => at(s, b).mean;
+  const at = (s, b) => L[s].budgets[b].recall;
   const x = (i) => m.l + (i / (B.length - 1)) * (w - m.l - m.r);
   const y = linear(0, 0.8, H - m.b, m.t);
-  const ends = S.map((s) => ({ s, y: y(val(s, B.at(-1))) })).sort((a, b) => a.y - b.y);
-  for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 14);
-  const order = [...S].sort((a, b) => (tone(a) !== "other") - (tone(b) !== "other"));
-  const table = (
-    <SortTable
-      caption="Needed code found by context budget, held-out test set"
-      rowKey={(r) => r.s}
-      initial={{ key: String(B.at(-1)), desc: true }}
-      columns={[
-        { key: "name", label: "Strategy", left: true, render: (r) => short(report.labels[r.s]) },
-        ...B.map((b) => ({ key: String(b), label: kTokens(b), value: (r) => r[b], render: (r) => `${pct(r[b])} (${ciPct(at(r.s, b).cluster_ci, 0)})` })),
-      ]}
-      rows={S.map((s) => ({ s, ...Object.fromEntries(B.map((b) => [b, val(s, b)])) }))}
-    />
-  );
+  const main = (s) => colors.tone(s) !== "other";
+  const ends = S.filter(main)
+    .map((s) => ({ s, y: y(at(s, B.at(-1)).mean) }))
+    .sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 15);
+  const half = halfBudget(report, cohort.key, COMBO, base);
+  const sel = B.indexOf(String(budget));
   return (
-    <Panel id="cs-budget" question="Held-out test set" title={`By context budget · ${int(C.C.with_context)} changes`} table={table}>
+    <Card
+      id="cs-budget"
+      title="By context budget"
+      side={
+        half.length > 0 && (
+          <span className="cs-badge" title="Means, rounded to 0.1 pt">
+            {half.map((h) => (
+              <span key={h.small}>
+                Half the tokens: {kTokens(h.small)} {Math.round(h.a * 1000) > Math.round(h.b * 1000) ? "beats" : "matches"} {baseLabel} at {kTokens(h.big)} · {pct(h.a)} vs {pct(h.b)}
+              </span>
+            ))}
+          </span>
+        )
+      }
+      foot={
+        <span className="cs-legend">
+          <Key tone="s3" shape="line">PPR + Jev</Key>
+          <Key tone="s1" shape="line">{baseLabel}</Key>
+          <Key tone="other" shape="line">Others</Key>
+          <span>Bars: 95% CI</span>
+        </span>
+      }
+    >
       <div ref={ref} className="cs-svgwrap">
-        <svg width={w} height={H} role="img" aria-label="Needed code found at each context budget, held-out test set">
+        <svg width={w} height={H} role="img" aria-label="Needed code found at each context budget">
+          {sel >= 0 && <rect x={Math.max(m.l, x(sel) - 22)} y={m.t} width={Math.min(x(sel) + 22, w - m.r) - Math.max(m.l, x(sel) - 22)} height={H - m.b - m.t} className="cs-sel" />}
           {[0, 0.2, 0.4, 0.6, 0.8].map((v) => (
             <g key={v}>
               <line x1={m.l} x2={w - m.r} y1={y(v)} y2={y(v)} className="cs-gridline" />
@@ -287,7 +340,7 @@ function Budgets({ report, C }) {
             </g>
           ))}
           {B.map((b, i) => (
-            <text key={b} x={x(i)} y={H - m.b + 18} textAnchor="middle" className="cs-tick">
+            <text key={b} x={x(i)} y={H - m.b + 18} textAnchor="middle" className={"cs-tick" + (i === sel ? " cs-tick-on" : "")}>
               {kTokens(b)}
             </text>
           ))}
@@ -297,196 +350,418 @@ function Budgets({ report, C }) {
           <Axis x={14} y={(m.t + H - m.b) / 2} rotate>
             Needed code found
           </Axis>
-          {order.map((s) => {
-            const main = tone(s) !== "other";
-            return (
+          {[...S]
+            .sort((a, b) => main(a) - main(b))
+            .map((s) => (
               <g key={s}>
-                <polyline className={"cs-line" + (main ? "" : " cs-line-dim")} style={{ stroke: stroke(s) }} points={B.map((b, i) => `${x(i)},${y(val(s, b))}`).join(" ")} />
+                <polyline className={"cs-line" + (main(s) ? "" : " cs-line-dim")} style={{ stroke: colors.stroke(s) }} points={B.map((b, i) => `${x(i)},${y(at(s, b).mean)}`).join(" ")} />
                 {B.map((b, i) => {
-                  const ci = at(s, b).cluster_ci;
+                  const r = at(s, b);
                   return (
-                    <g key={b} {...tip({ title: `${report.labels[s]} · ${kTokens(b)}`, rows: [{ value: pct(val(s, b)), label: ci ? `95% CI ${ciPct(ci)}` : "found" }] }, `${report.labels[s]} at ${kTokens(b)}: ${pct(val(s, b))}`)} className="cs-pt">
-                      {main && ci && <line x1={x(i)} x2={x(i)} y1={y(ci[0])} y2={y(ci[1])} className="cs-ci" style={{ stroke: stroke(s) }} />}
-                      <circle cx={x(i)} cy={y(val(s, b))} r="11" fill="transparent" />
-                      <circle cx={x(i)} cy={y(val(s, b))} r={main ? 4.5 : 3} style={{ fill: stroke(s) }} className="cs-dot" />
+                    <g key={b} {...tip({ title: `${report.labels[s]} · ${kTokens(b)}`, rows: [{ value: pct(r.mean), label: r.cluster_ci ? `95% CI ${ciPct(r.cluster_ci)}` : "found" }] }, `${report.labels[s]} at ${kTokens(b)}: ${pct(r.mean)}`)} className="cs-pt">
+                      {main(s) && r.cluster_ci && <line x1={x(i)} x2={x(i)} y1={y(r.cluster_ci[0])} y2={y(r.cluster_ci[1])} className="cs-ci" style={{ stroke: colors.stroke(s) }} />}
+                      <circle cx={x(i)} cy={y(r.mean)} r="11" fill="transparent" />
+                      <circle cx={x(i)} cy={y(r.mean)} r={main(s) ? 4.5 : 3} style={{ fill: colors.stroke(s) }} className="cs-dot" />
                     </g>
                   );
                 })}
               </g>
-            );
-          })}
+            ))}
           {ends.map((e) => (
-            <text key={e.s} x={w - m.r + 10} y={e.y + 4} className={"cs-plabel" + (e.s === "ppr_jev" ? " cs-strong" : "") + (tone(e.s) === "other" ? " cs-muted" : "")}>
-              {short(report.labels[e.s])} {pct(val(e.s, B.at(-1)), 0)}
+            <text key={e.s} x={w - m.r + 10} y={e.y + 4} className={"cs-plabel" + (e.s === COMBO ? " cs-strong" : "")}>
+              {short(report.labels[e.s])} {pct(at(e.s, B.at(-1)).mean, 0)}
             </text>
           ))}
         </svg>
       </div>
-    </Panel>
+    </Card>
   );
 }
 
-/* -- Why: PPR to PPR + Jev, in edited files and in other files (dumbbell) ---------------------- */
-function Why({ C }) {
+/* -- Tab 2: where the gain comes from, failure modes, subgroups --------------------------------- */
+function Why({ a, b, baseLabel }) {
   const tip = useTipProps();
-  const a = C.lb.rows.find((r) => r.s === "ppr"),
-    b = C.lb.rows.find((r) => r.s === "ppr_jev");
   const rows = [
-    { key: "inside", label: "In edited files", n: b.inside_n, from: a.inside, to: b.inside },
-    { key: "outside", label: "In other files", n: b.outside_n, from: a.outside, to: b.outside },
+    { key: "inside", label: "In edited files", n: a.inside_n, from: b.inside, to: a.inside },
+    { key: "outside", label: "In other files", n: a.outside_n, from: b.outside, to: a.outside },
   ];
-  const table = (
-    <SortTable
-      caption={`Where the gain comes from, held-out test set, ${kTokens(C.C.budget)}`}
-      rowKey={(r) => r.key}
-      columns={[
-        { key: "label", label: "Needed code", left: true, render: (r) => r.label },
-        { key: "n", label: "Changes", value: (r) => r.n, render: (r) => int(r.n) },
-        { key: "from", label: "PPR", value: (r) => r.from, render: (r) => pct(r.from) },
-        { key: "to", label: "PPR + Jev", value: (r) => r.to, render: (r) => pct(r.to) },
-        { key: "d", label: "Difference", value: (r) => r.to - r.from, render: (r) => pts(r.to - r.from) },
-      ]}
-      rows={rows}
-    />
-  );
   return (
-    <Panel
-      id="cs-why"
-      question={`Held-out test set · ${kTokens(C.C.budget)}`}
-      title="Where the gain comes from"
-      table={table}
-      foot={
-        <span className="cs-legend">
-          <Key tone="s1" shape="dot">PPR</Key>
-          <Key tone="s3" shape="dot">PPR + Jev</Key>
-          <span>n = changes with needed code in that group</span>
-        </span>
-      }
-    >
-      <div className="cs-dumbbells">
-        {rows.map((r) => (
-          <div key={r.key} className="cs-db">
-            <span className="cs-db-label">
-              {r.label}
-              <small>n = {int(r.n)}</small>
-            </span>
-            <span className="cs-db-track" {...tip({ title: `${r.label} · ${int(r.n)} changes`, rows: [{ value: pct(r.from), label: "PPR" }, { value: pct(r.to), label: "PPR + Jev" }] }, `${r.label}: PPR ${pct(r.from)}, PPR + Jev ${pct(r.to)}`)}>
-              <u style={{ left: r.from * 100 + "%", width: (r.to - r.from) * 100 + "%" }} />
-              <i className="cr-fill-s1" style={{ left: r.from * 100 + "%" }} />
-              <i className="cr-fill-s3" style={{ left: r.to * 100 + "%" }} />
-              <small style={{ left: r.from * 100 + "%" }} className="cs-db-from">
-                {pct(r.from, 0)}
-              </small>
-              <small style={{ left: r.to * 100 + "%" }} className="cs-db-to">
-                {pct(r.to, 0)}
-              </small>
-            </span>
-            <b className="cs-db-gain">{pts(r.to - r.from, 0)}</b>
-          </div>
-        ))}
-        <div className="cs-db-axis" aria-hidden="true">
-          <span />
-          <span>
-            <em>0%</em>
-            <em>50%</em>
-            <em>100%</em>
+    <div className="cs-dumbbells">
+      {rows.map((r) => (
+        <div key={r.key} className="cs-db">
+          <span className="cs-db-label">
+            {r.label}
+            <small>n = {int(r.n)}</small>
           </span>
-          <span />
+          <span className="cs-db-track" {...tip({ title: `${r.label} · ${int(r.n)} changes`, rows: [{ value: pct(r.from), label: baseLabel }, { value: pct(r.to), label: "PPR + Jev" }] }, `${r.label}: ${baseLabel} ${pct(r.from)}, PPR + Jev ${pct(r.to)}`)}>
+            <u style={{ left: Math.min(r.from, r.to) * 100 + "%", width: Math.abs(r.to - r.from) * 100 + "%" }} />
+            <i className="cr-fill-s1" style={{ left: r.from * 100 + "%" }} />
+            <i className="cr-fill-s3" style={{ left: r.to * 100 + "%" }} />
+            <small style={{ left: r.from * 100 + "%" }} className="cs-db-from">
+              {pct(r.from, 0)}
+            </small>
+            <small style={{ left: r.to * 100 + "%" }} className="cs-db-to">
+              {pct(r.to, 0)}
+            </small>
+          </span>
+          <b className="cs-db-gain">{pts(r.to - r.from, 0)}</b>
         </div>
-      </div>
-    </Panel>
+      ))}
+    </div>
   );
 }
 
-/* -- Consistency: PPR + Jev − PPR in each language and change size (point estimates) ---------- */
-function Consistency({ C }) {
+const MODES = [
+  ["found", "Found", "found"],
+  ["missed_ranking", "Ranked too low", "ranking"],
+  ["missed_budget", "Did not fit the budget", "budget"],
+  ["missed_discovery", "Not in the candidate set", "discovery"],
+];
+
+function Failures({ cohort, base, baseLabel }) {
   const tip = useTipProps();
-  const groups = [
-    ["Language", C.C.by_language],
-    ["Change size (tokens)", C.C.by_size],
-  ].map(([name, list]) => [name, list.filter((g) => g.recall?.ppr_jev != null && g.recall?.ppr != null).map((g) => ({ ...g, d: g.recall.ppr_jev - g.recall.ppr }))]);
-  const all = groups.flatMap(([, l]) => l);
+  const [part, setPart] = useState("all");
+  const list = [
+    [COMBO, "PPR + Jev"],
+    [base, baseLabel],
+  ].filter(([s]) => cohort.losses?.[s]?.[part]);
+  if (!list.length) return <p className="cs-empty">—</p>;
+  return (
+    <div className="cs-fail">
+      <div className="cs-fail-head">
+        <span className="cs-sub">Where needed code ends up · {kTokens(cohort.budget)}</span>
+        <Seg
+          label="Needed code"
+          hideLabel
+          value={part}
+          onChange={setPart}
+          options={[
+            ["all", "All", "All needed code"],
+            ["outside", "Other files", "Needed code in files the change does not touch"],
+          ]}
+        />
+      </div>
+      {list.map(([s, label]) => {
+        const l = cohort.losses[s][part];
+        return (
+          <div key={s} className="cs-stack-row">
+            <span className="cs-stack-name">{label}</span>
+            <span className="cs-stack">
+              {MODES.map(([k, name, tone]) =>
+                l[k] > 0 ? (
+                  <i key={k} className={`cr-fill-${tone}`} style={{ width: l[k] * 100 + "%" }} {...tip({ title: `${label} · ${name}`, rows: [{ value: pct(l[k]), label: `of needed code, ${int(l.instances)} changes` }] }, `${label}, ${name}: ${pct(l[k])}`)}>
+                    {l[k] >= 0.08 && <em>{pct(l[k], 0)}</em>}
+                  </i>
+                ) : null,
+              )}
+            </span>
+          </div>
+        );
+      })}
+      <span className="cs-legend">
+        {MODES.map(([k, name, tone]) => (
+          <Key key={k} tone={tone}>
+            {name}
+          </Key>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+function Forest({ groups, overall, baseLabel }) {
+  const tip = useTipProps();
+  const all = [...groups.language, ...groups.size];
   const lo = Math.min(-0.1, ...all.map((g) => g.d)),
     hi = Math.max(0.2, ...all.map((g) => g.d));
   const pos = (v) => ((v - lo) / (hi - lo)) * 100 + "%";
-  const overall = C.vsPpr.delta;
-  const table = (
-    <SortTable
-      caption="PPR + Jev minus PPR by group, held-out test set"
-      rowKey={(r) => r.kind + r.label}
-      columns={[
-        { key: "kind", label: "Group", left: true, render: (r) => r.kind },
-        { key: "label", label: "", left: true, render: (r) => r.label },
-        { key: "n", label: "Changes", value: (r) => r.with_context, render: (r) => int(r.with_context) },
-        { key: "repos", label: "Repos", value: (r) => r.repositories, render: (r) => int(r.repositories) },
-        { key: "d", label: "Difference", value: (r) => r.d, render: (r) => pts(r.d) },
-      ]}
-      rows={groups.flatMap(([kind, l]) => l.map((g) => ({ ...g, kind })))}
-    />
-  );
   return (
-    <Panel
-      id="cs-cons"
-      question="Held-out test set"
-      title="Gain vs PPR, by group"
-      table={table}
-      foot={
-        <span className="cs-legend">
-          <span className="cs-legend-line">Overall {pts(overall)}</span>
-          <span>Point estimates, no CI · faded: under {SMALL} changes</span>
-        </span>
-      }
-    >
-      <div className="cs-forest">
-        {groups.map(([name, list]) => (
-          <div key={name} className="cs-fg">
-            <p className="cs-fg-h">{name}</p>
-            {list.map((g) => (
-              <div key={g.label} className={"cs-fr" + (g.with_context < SMALL ? " cs-small" : "")}>
-                <span className="cs-fr-label">{g.label}</span>
-                <span className="cs-fr-n">{int(g.with_context)}</span>
-                <span className="cs-fr-track" {...tip({ title: `${g.label} · ${int(g.with_context)} changes, ${g.repositories} repos`, rows: [{ value: pct(g.recall.ppr_jev), label: "PPR + Jev" }, { value: pct(g.recall.ppr), label: "PPR" }, { value: pts(g.d), label: "difference" }] }, `${g.label}: ${pts(g.d)}, ${g.with_context} changes`)}>
-                  <u className="cs-zero" style={{ left: pos(0) }} />
-                  <u className="cs-overall" style={{ left: pos(overall) }} />
-                  <i className={g.d >= 0 ? "cr-fill-s3" : "cr-fill-other"} style={{ left: pos(g.d) }} />
-                </span>
-                <span className="cs-fr-v">{signed(g.d)}</span>
-              </div>
-            ))}
-          </div>
-        ))}
-        <div className="cs-fr cs-fr-axis" aria-hidden="true">
-          <span />
-          <span className="cs-fr-n">n</span>
-          <span className="cs-fr-track">
-            <em style={{ left: pos(0) }}>0</em>
-            <em style={{ left: pos(0.1) }}>+10</em>
-            <em style={{ left: pos(0.2) }}>+20 pts</em>
-          </span>
-          <span />
+    <div className="cs-forest">
+      {[
+        ["Language", groups.language],
+        ["Change size (tokens)", groups.size],
+      ].map(([name, list]) => (
+        <div key={name} className="cs-fg">
+          <p className="cs-fg-h">{name}</p>
+          {list.map((g) => (
+            <div key={g.label} className={"cs-fr" + (g.n < SMALL ? " cs-small" : "")}>
+              <span className="cs-fr-label">{g.label}</span>
+              <span className="cs-fr-n">{int(g.n)}</span>
+              <span className="cs-fr-track" {...tip({ title: `${g.label} · ${int(g.n)} changes, ${g.repos} repos`, rows: [{ value: pct(g.a), label: "PPR + Jev" }, { value: pct(g.b), label: baseLabel }, { value: pts(g.d), label: "difference · 95% CI —" }] }, `${g.label}: ${pts(g.d)}, ${g.n} changes`)}>
+                <u className="cs-zero" style={{ left: pos(0) }} />
+                <u className="cs-overall" style={{ left: pos(overall) }} />
+                <i className={g.d >= 0 ? "cr-fill-s3" : "cr-fill-other"} style={{ left: pos(g.d) }} />
+              </span>
+              <span className="cs-fr-v">{signed(g.d)}</span>
+            </div>
+          ))}
         </div>
+      ))}
+      <div className="cs-fr cs-fr-axis" aria-hidden="true">
+        <span />
+        <span className="cs-fr-n">n</span>
+        <span className="cs-fr-track">
+          <em style={{ left: pos(0) }}>0</em>
+          <em style={{ left: pos(0.1) }}>+10</em>
+          <em style={{ left: pos(0.2) }}>+20 pts</em>
+        </span>
+        <span />
       </div>
-    </Panel>
+    </div>
   );
 }
 
-export default function ResultsSummary({ report, theme, setTheme, details }) {
+/* -- Tab 3: the changes themselves ----------------------------------------------------------- */
+function Cases({ pair, baseLabel, filter, setFilter, open }) {
+  const sets = {
+    losses: { label: "Losses", rows: pair.rows.filter((r) => r.d < 0).sort((x, y) => x.d - y.d) },
+    wins: { label: "Wins", rows: pair.rows.filter((r) => r.d > 0).sort((x, y) => y.d - x.d) },
+    zero: { label: "Zero-hit", rows: pair.rows.filter((r) => r.a === 0).sort((x, y) => y.b - x.b) },
+    all: { label: "All", rows: [...pair.rows].sort((x, y) => x.d - y.d) },
+  };
+  const cur = sets[filter] || sets.losses;
+  return (
+    <div className="cs-cases">
+      <div className="cs-pills" role="group" aria-label="Show changes">
+        {Object.entries(sets).map(([k, v]) => (
+          <button key={k} type="button" aria-pressed={k === filter} onClick={() => setFilter(k)}>
+            <b>{int(v.rows.length)}</b> {v.label}
+          </button>
+        ))}
+      </div>
+      <div className="cs-case-list">
+        <table className="cs-board cs-case-table">
+          <colgroup>
+            <col />
+            <col className="cs-c-num" />
+            <col className="cs-c-num" />
+            <col className="cs-c-num" />
+            <col className="cs-c-num" />
+            <col className="cs-c-num" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th className="cs-left">Change</th>
+              <th className="cs-left">Language</th>
+              <th>Size</th>
+              <th>PPR + Jev</th>
+              <th>{baseLabel}</th>
+              <th>Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cur.rows.map((r) => (
+              <tr key={r.id} className="cs-case" tabIndex={0} onClick={() => open(r)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), open(r))}>
+                <td className="cs-left cs-name">
+                  {r.repo} <span className="cs-id">{shortId(r.id)}</span>
+                </td>
+                <td className="cs-left">{r.language}</td>
+                <td>{int(r.changed_tokens)}</td>
+                <td>{pct(r.a, 0)}</td>
+                <td>{pct(r.b, 0)}</td>
+                <td className={r.d < 0 ? "cs-neg" : r.d > 0 ? "cs-posv" : "cs-ns"}>{signed(r.d, 0)}</td>
+              </tr>
+            ))}
+            {!cur.rows.length && (
+              <tr>
+                <td colSpan={6} className="cs-left cs-ns">
+                  No changes
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function Drawer({ row, run, budget, base, baseLabel, link, close }) {
+  const [data, setData] = useState(null),
+    [error, setError] = useState("");
+  const shut = useRef(null);
+  useEffect(() => {
+    setData(null);
+    setError("");
+    const ctl = new AbortController();
+    loadChange(run, row.id, ctl.signal)
+      .then(setData)
+      .catch((e) => !ctl.signal.aborted && setError(e.message));
+    return () => ctl.abort();
+  }, [run, row.id]);
+  useEffect(() => {
+    shut.current?.focus();
+    const key = (e) => e.key === "Escape" && close();
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [close]);
+
+  let body = error ? <p className="cs-ns">{error}</p> : <p className="cs-ns">Loading…</p>;
+  if (data) {
+    const A = data.strategies[COMBO],
+      Bs = data.strategies[base];
+    const sa = A?.selected[budget] || { ids: [], found: [] },
+      sb = Bs?.selected[budget] || { ids: [], found: [] };
+    const needed = data.gold.map((g, i) => ({ ...g, i })).filter((g) => !g.given);
+    const place = (g) => `${g.path}:${g.start}–${g.end}`;
+    const why = (s, g) => (s?.selected[budget]?.found[g.i] ? "found" : !g.discovered ? "not in candidates" : s?.ranks[g.i] ? `ranked ${int(s.ranks[g.i])}` : "not ranked");
+    const ia = new Set(sa.ids),
+      ib = new Set(sb.ids);
+    const groups = [
+      ["Only PPR + Jev", sa.ids.filter((i) => !ib.has(i))],
+      [`Only ${baseLabel}`, sb.ids.filter((i) => !ia.has(i))],
+      ["Both", sa.ids.filter((i) => ib.has(i))],
+    ];
+    const frag = (i) => data.fragments[i] || {};
+    body = (
+      <>
+        <section>
+          <h4>Edited files</h4>
+          <ul className="cs-files">
+            {data.modified.map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ul>
+        </section>
+        <section>
+          <h4>
+            Needed code · {needed.length} span{needed.length === 1 ? "" : "s"}
+          </h4>
+          <table className="cs-gold">
+            <thead>
+              <tr>
+                <th className="cs-left">Span</th>
+                <th>PPR + Jev</th>
+                <th>{baseLabel}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {needed.map((g) => (
+                <tr key={g.i}>
+                  <td className="cs-left" title={place(g)}>
+                    {place(g)}
+                    {!g.changed_file && <span className="cs-xfile">other file</span>}
+                  </td>
+                  {[A, Bs].map((s, k) => {
+                    const w = why(s, g);
+                    return (
+                      <td key={k} className={w === "found" ? "cs-hit" : "cs-miss"}>
+                        {w === "found" ? <Check aria-label="found" /> : w}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <section>
+          <h4>Retrieved context · {kTokens(budget)}</h4>
+          {groups.map(([name, ids]) => (
+            <details key={name} open={name !== "Both"} className="cs-ctx">
+              <summary>
+                {name} <span>{ids.length} fragments · {int(ids.reduce((n, i) => n + (frag(i).tokens || 0), 0))} tokens · {ids.filter((i) => frag(i).relevant).length} needed</span>
+              </summary>
+              <ul>
+                {ids.map((i) => (
+                  <li key={i} className={frag(i).relevant ? "cs-rel" : ""}>
+                    <span>{frag(i).symbol || i}</span>
+                    <small>
+                      {frag(i).path}:{frag(i).start}–{frag(i).end} · {int(frag(i).tokens)} tok{frag(i).relevant ? " · needed" : ""}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </section>
+      </>
+    );
+  }
+  return (
+    <div className="cs-drawer-wrap" onClick={(e) => e.target === e.currentTarget && close()}>
+      <aside className="cs-drawer" role="dialog" aria-modal="true" aria-labelledby="cs-drawer-h">
+        <header>
+          <div>
+            <p className="cs-sub">
+              {row.language} · {int(row.changed_tokens)} changed tokens
+            </p>
+            <h3 id="cs-drawer-h">
+              {row.repo} <span className="cs-id">{shortId(row.id)}</span>
+            </h3>
+            <p className="cs-drawer-score">
+              PPR + Jev <b>{pct(row.a, 0)}</b> · {baseLabel} <b>{pct(row.b, 0)}</b> · <b className={row.d < 0 ? "cs-neg" : row.d > 0 ? "cs-posv" : ""}>{signed(row.d, 0)} pts</b>
+            </p>
+          </div>
+          <button ref={shut} type="button" className="cs-close" aria-label="Close" onClick={close}>
+            <X aria-hidden="true" />
+          </button>
+        </header>
+        <div className="cs-drawer-body">{body}</div>
+        <footer>
+          <a {...link}>
+            Open the full inspector <ArrowRight aria-hidden="true" />
+          </a>
+        </footer>
+      </aside>
+    </div>
+  );
+}
+
+/* -- Page ------------------------------------------------------------------------------------ */
+export default function ResultsSummary({ report, theme, setTheme, details, changeLink }) {
   const f = useMemo(() => findings(report), [report]);
   const C = f.conf;
-  const rounds = useMemo(() => {
-    const V = report.cohorts.validation;
-    const r = {
-      dev: { name: "Development set", rows: leaderboard(report, "validation", HIDE).rows, added: exploratory(report, "validation"), n: V.with_context, budget: V.budget, pairwise: V.pairwise },
-    };
-    if (C) r.test = { name: "Held-out test set", rows: leaderboard(report, "confirmation", HIDE).rows, added: [], n: C.C.with_context, budget: C.C.budget, pairwise: C.C.pairwise };
-    return r;
+  const sets = useMemo(() => {
+    const out = [];
+    if (C) out.push({ key: "confirmation", name: "Held-out test", run: report.confirmation?.fingerprint, added: [] });
+    out.push({ key: "validation", name: "Development", run: report.rescore?.fingerprint || report.fingerprint, added: exploratory(report, "validation") });
+    return out.map((s) => ({ ...s, n: report.cohorts[s.key].with_context }));
   }, [report, C]);
-  const [pick, setPick] = useState("test");
-  const round = rounds[pick] || rounds.dev;
+  const [dataset, setDataset] = useState(sets[0].key);
+  const set = sets.find((s) => s.key === dataset) || sets[0];
+  const cohort = report.cohorts[set.key];
+  const [budget, setBudget] = useState(String(cohort.budget));
+  const [base, setBase] = useState("ppr");
+  const [tab, setTab] = useState("trade");
+  const [filter, setFilter] = useState("losses");
+  const [open, setOpen] = useState(null);
+  const tabsRef = useRef(null);
+
+  const lb = useMemo(() => leaderboardAt(report, set.key, budget, HIDE), [report, set.key, budget]);
+  const rows = lb.rows;
+  const bases = rows.filter((r) => r.s !== COMBO).map((r) => r.s);
+  const baseKey = bases.includes(base) ? base : bases.includes("ppr") ? "ppr" : bases[0];
+  const baseLabel = short(report.labels[baseKey]);
+  const colors = useColors(baseKey);
+  const atHome = String(budget) === String(cohort.budget);
+  const pair = useMemo(() => paired(report, set.key, COMBO, baseKey, budget), [report, set.key, baseKey, budget]);
+  const vs = (s) => {
+    if (s === baseKey) return null;
+    const p = paired(report, set.key, s, baseKey, budget);
+    const r = atHome ? cohort.pairwise[`${s}|${baseKey}`] : null;
+    return { ...p, ci: r?.cluster_ci || null, p: r?.p ?? null, repos: r?.repositories };
+  };
+  const combo = rows.find((r) => r.s === COMBO);
+  const baseRow = rows.find((r) => r.s === baseKey);
+  const report8 = atHome ? cohort.pairwise[`${COMBO}|${baseKey}`] : null;
+  const graph = cohort.leaderboard[COMBO]?.phases?.graph_build;
+  const groups = useMemo(() => gainByGroup(pair), [pair]);
   const repos = new Set(report.instances.map((i) => i.repo)).size;
   const frozen = (report.confirmation?.frozen?.frozen_at || "").slice(0, 10);
-  const run = report.confirmation?.fingerprint;
   const tests = C ? [["PPR", C.vsPpr], ["Jev top 200", C.vsH200]] : [];
+  const lift = C && C.ppr.outside > 0 ? C.combo.outside / C.ppr.outside : null;
+
+  const showLosses = () => {
+    setTab("cases");
+    setFilter("losses");
+    requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const TABS = [
+    ["trade", "Trade-offs & budgets"],
+    ["groups", "Subgroups & failure modes"],
+    ["cases", "Case explorer"],
+  ];
 
   return (
     <div className="cr cs">
@@ -494,85 +769,203 @@ export default function ResultsSummary({ report, theme, setTheme, details }) {
         <header className="cs-head">
           <div>
             <p className="cr-eyebrow">Context-retrieval benchmark</p>
-            <h1>{C?.passed ? "PPR + Jev finds the most code a reviewer needs" : "Which code should a reviewer see?"}</h1>
-            <ul className="cs-meta">
-              <li>
-                <b>{int(report.evaluated)}</b> real changes
-              </li>
-              <li>
-                <b>{repos}</b> repositories
-              </li>
-              <li>
-                <b>{rounds.dev.rows.length}</b> strategies
-              </li>
-              <li>
-                <b>{kTokens(rounds.dev.budget)}</b> token budget
-              </li>
-              {frozen && <li>Frozen {frozen}</li>}
-            </ul>
+            <h1>{lift >= 2 ? "PPR + Jev more than doubles the cross-file code a reviewer gets" : "PPR + Jev finds the most code a reviewer needs"}</h1>
+            {C && (
+              <p className="cs-lede">
+                Needed code in other files: <b>{pct(C.ppr.outside, 0)}</b> with PPR → <b>{pct(C.combo.outside, 0)}</b> with PPR + Jev, on {int(C.C.with_context)} held-out changes
+              </p>
+            )}
           </div>
-          <Seg
-            label="Theme"
-            hideLabel
-            value={theme}
-            onChange={setTheme}
-            options={[
-              ["auto", <Monitor key="a" aria-label="Match system" />, "Match system"],
-              ["light", <Sun key="l" aria-label="Light" />, "Light"],
-              ["dark", <Moon key="d" aria-label="Dark" />, "Dark"],
-            ]}
-          />
-        </header>
-
-        {C && (
-          <>
-            <div className="cs-tiles">
-              <Tile hero value={pct(C.combo.recall)} label="of needed code found" sub={`95% CI ${ciPct(C.combo.ci)} · ${int(C.vsPpr.n)} held-out changes, ${C.vsPpr.repositories} repos`} />
-              <Tile value={pts(C.vsPpr.delta)} label="vs PPR, the next best" sub={`95% CI ${ciPts(C.vsPpr.cluster_ci)} · p ${pval(C.vsPpr.p).startsWith("<") ? "" : "= "}${pval(C.vsPpr.p)}`} />
-              <Tile value={`${C.vsPpr.wins} / ${C.vsPpr.losses} / ${C.vsPpr.ties}`} label="changes won / lost / tied" sub="vs PPR, same changes" />
-              <Tile value={money(C.combo.cost)} label="API cost per change" sub={`${ms(C.combo.p50)} median · ${sec(C.combo.p95)} p95`} />
-            </div>
-            <div className={"cs-verdict " + (C.passed ? "cs-pass" : "cs-fail")}>
-              {C.passed ? <Check aria-hidden="true" /> : <X aria-hidden="true" />}
-              <b>{C.passed ? "Passed" : "Did not pass"} the pre-registered test</b>
-              {tests.map(([name, t]) => (
-                <span key={name} className="cs-test">
-                  vs {name} <b>{pts(t.delta)}</b> [{ciPts(t.cluster_ci)}] p {pval(t.p).startsWith("<") ? "" : "= "}
-                  {pval(t.p)}
-                </span>
-              ))}
-              <span className="cs-rule">each needed CI &gt; 0 and p &lt; 0.025 · settings frozen before the run</span>
-            </div>
-          </>
-        )}
-
-        {rounds.test && (
-          <div className="cs-filter">
+          <div className="cs-head-side">
+            {C && <Status C={C} tests={tests} frozen={frozen} />}
             <Seg
-              label="Set"
-              value={pick}
-              onChange={setPick}
+              label="Theme"
+              hideLabel
+              value={theme}
+              onChange={setTheme}
               options={[
-                ["test", `Held-out test · ${int(rounds.test.n)} changes`, "Held-out test set: PPR + Jev was fixed before these changes were scored"],
-                ["dev", `Development · ${int(rounds.dev.n)} changes`, "Development set: every strategy; PPR + Jev was designed after seeing it"],
+                ["auto", <Monitor key="a" aria-label="Match system" />, "Match system"],
+                ["light", <Sun key="l" aria-label="Light" />, "Light"],
+                ["dark", <Moon key="d" aria-label="Dark" />, "Dark"],
               ]}
             />
           </div>
-        )}
+        </header>
 
-        <Board round={round} />
-        <div className="cs-grid">
-          <Tradeoff round={round} />
-          {C && <Budgets report={report} C={C} />}
-          {C && <Why C={C} />}
-          {C && <Consistency C={C} />}
+        <div className="cs-scope" role="region" aria-label="Scope">
+          <label>
+            <span>Dataset</span>
+            <select
+              value={set.key}
+              onChange={(e) => {
+                setDataset(e.target.value);
+                setBudget(String(report.cohorts[e.target.value].budget));
+                setOpen(null);
+              }}
+            >
+              {sets.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.name} · {int(s.n)} changes
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="cs-scope-seg">
+            <span>Budget</span>
+            <Seg label="Budget" hideLabel value={String(budget)} onChange={setBudget} options={report.budgets.map((b) => [String(b), kTokens(b), `${kTokens(b)} tokens of context`])} />
+          </div>
+          <label>
+            <span>Baseline</span>
+            <select value={baseKey} onChange={(e) => setBase(e.target.value)}>
+              {bases.map((s) => (
+                <option key={s} value={s}>
+                  {short(report.labels[s])}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="cs-scope-meta">
+            {repos} repositories · {int(report.evaluated)} changes in all{set.added.includes(COMBO) ? " · PPR + Jev is post hoc on this set" : ""}
+          </span>
         </div>
 
+        {combo && (
+          <div className="cs-tiles">
+            <Tile
+              hero
+              value={pct(combo.recall)}
+              label="of needed code found"
+              info={{
+                title: "PPR + Jev · needed code found",
+                rows: [
+                  { value: ciPct(combo.ci) || "—", label: "95% CI, resampling repositories" },
+                  { value: int(combo.n), label: "changes" },
+                ],
+                note: set.added.includes(COMBO) ? "Post hoc on this set: designed after seeing it." : undefined,
+              }}
+            />
+            <Tile
+              value={pts(pair.delta)}
+              label={`vs ${baseLabel}`}
+              info={{
+                title: `PPR + Jev − ${baseLabel}, per change`,
+                rows: [
+                  { value: report8 ? ciPts(report8.cluster_ci) : "—", label: "95% CI" },
+                  { value: report8 ? pv(report8.p).replace("p ", "") : "—", label: "p-value" },
+                  { value: int(pair.n), label: `changes${report8 ? ` · ${report8.repositories} repos` : ""}` },
+                ],
+                note: atHome ? undefined : `Interval and p-value are computed at ${kTokens(cohort.budget)} only.`,
+              }}
+            />
+            <Tile
+              value={
+                <>
+                  {pair.wins} /{" "}
+                  <button type="button" className="cs-loss" onClick={showLosses} title="Show these changes">
+                    {pair.losses}
+                  </button>{" "}
+                  / {pair.ties}
+                </>
+              }
+              label={`changes won / lost / tied vs ${baseLabel}`}
+              info={{ title: "Per change, exact comparison", rows: [{ value: int(pair.n), label: "changes" }], note: "Select the losses to open them in the case explorer." }}
+            />
+            <Tile
+              value={money(combo.cost)}
+              label="API cost per change"
+              info={{
+                title: "PPR + Jev · cost and time",
+                rows: [
+                  { value: ms(combo.p50), label: "typical retrieval (median)" },
+                  { value: sec(combo.p95), label: "slowest 5% (p95)" },
+                  { value: graph ? sec(graph.p95) : "—", label: "of which code-graph build, p95" },
+                ],
+                note: "The tail is building the code graph for large repositories. Compute is not priced.",
+              }}
+            >
+              <span className="cs-split">
+                <span>
+                  <b>{ms(combo.p50)}</b> typical
+                </span>
+                <span>
+                  <b>{sec(combo.p95)}</b> slowest 5% · graph build
+                </span>
+              </span>
+            </Tile>
+          </div>
+        )}
+
+        <Board scope={{ budget, home: cohort.budget }} rows={rows} added={set.added} vs={vs} colors={colors} baseLabel={baseLabel} />
+
+        <div className="cs-tabs" ref={tabsRef}>
+          <div className="cs-tablist" role="tablist" aria-label="Deeper views">
+            {TABS.map(([k, name]) => (
+              <button key={k} type="button" role="tab" id={`cs-tab-${k}`} aria-selected={tab === k} aria-controls={`cs-pane-${k}`} onClick={() => setTab(k)}>
+                {name}
+              </button>
+            ))}
+          </div>
+          <div role="tabpanel" id={`cs-pane-${tab}`} aria-labelledby={`cs-tab-${tab}`} className="cs-pane">
+            {tab === "trade" && (
+              <div className="cs-grid">
+                <Tradeoff rows={rows} colors={colors} />
+                <Budgets report={report} cohort={cohort} budget={budget} base={baseKey} baseLabel={baseLabel} colors={colors} />
+              </div>
+            )}
+            {tab === "groups" && combo && baseRow && (
+              <div className="cs-grid">
+                <Card
+                  id="cs-why"
+                  title="Where the gain comes from"
+                  foot={
+                    <span className="cs-legend">
+                      <Key tone="s1" shape="dot">{baseLabel}</Key>
+                      <Key tone="s3" shape="dot">PPR + Jev</Key>
+                    </span>
+                  }
+                >
+                  <Why a={combo} b={baseRow} baseLabel={baseLabel} />
+                  <Failures cohort={cohort} base={baseKey} baseLabel={baseLabel} />
+                </Card>
+                <Card
+                  id="cs-forest"
+                  title={`Gain vs ${baseLabel}, by group`}
+                  foot={
+                    <span className="cs-legend">
+                      <span className="cs-legend-line">Overall {pts(pair.delta)}</span>
+                      <span>Faded: n &lt; {SMALL}</span>
+                      <span>95% CI per group: — (not in the report)</span>
+                    </span>
+                  }
+                >
+                  <Forest groups={groups} overall={pair.delta} baseLabel={baseLabel} />
+                </Card>
+              </div>
+            )}
+            {tab === "cases" && (
+              <Card id="cs-cases" title="Changes">
+                <Cases pair={pair} baseLabel={baseLabel} filter={filter} setFilter={setFilter} open={setOpen} />
+              </Card>
+            )}
+          </div>
+        </div>
+
+        {open && (
+          <Drawer
+            row={open}
+            run={set.run}
+            budget={String(budget)}
+            base={baseKey}
+            baseLabel={baseLabel}
+            link={changeLink(open.id, set.key, String(budget), COMBO)}
+            close={() => setOpen(null)}
+          />
+        )}
+
         <footer className="cs-foot">
-          <span>95% CIs resample whole repositories</span>
           <span>Gold: ContextBench, annotated for fixing issues, not reviewing</span>
-          {run && <span>Run {run}</span>}
-          <a className="cs-quiet" href={resultsUrl} download="context-retrieval-results.json">
+          {set.run && <span>Run {set.run}</span>}
+          <a className="cs-quiet" href={details.data} download="context-retrieval-results.json">
             <Download aria-hidden="true" /> Data
           </a>
           <a href={details.href} onClick={details.onClick}>
@@ -581,5 +974,28 @@ export default function ResultsSummary({ report, theme, setTheme, details }) {
         </footer>
       </TipProvider>
     </div>
+  );
+}
+
+/* The pre-registered test, as one pill; both comparisons and the rule in its popover. */
+function Status({ C, tests, frozen }) {
+  const tip = useTipProps();
+  const worst = Math.max(...tests.map(([, t]) => t.p ?? 1));
+  return (
+    <span
+      className={"cs-status " + (C.passed ? "cs-pass" : "cs-fail")}
+      {...tip(
+        {
+          title: `Pre-registered test ${C.passed ? "passed" : "not passed"}`,
+          rows: tests.map(([name, t]) => ({ value: `${pts(t.delta)} [${ciPts(t.cluster_ci)}] ${pv(t.p)}`, label: `vs ${name}` })),
+          note: `${int(C.C.with_context)} held-out changes at ${kTokens(C.C.budget)}. Each comparison needed its 95% CI above 0 and p < 0.025. Settings frozen before the run.`,
+        },
+        "Pre-registered test details",
+      )}
+    >
+      {C.passed ? <Check aria-hidden="true" /> : <X aria-hidden="true" />}
+      Pre-registered · {pv(worst)}
+      {frozen && <small>Frozen {frozen}</small>}
+    </span>
   );
 }
