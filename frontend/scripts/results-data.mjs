@@ -10,6 +10,8 @@ const here = fileURLToPath(new URL("..", import.meta.url));
 const out = resolve(here, process.argv[2] || "dist-results");
 const bench = resolve(here, process.env.CONTEXT_BENCH || "../benchmarks/context-retrieval");
 const dirs = { report: "work", confirmation: "work-confirm", rescore: "work-pprjev" };
+// The custom domain GitHub Pages serves the site at; RESULTS_DOMAIN="" publishes without one.
+const domain = process.env.RESULTS_DOMAIN ?? "tortoise.ypatodkar.com";
 
 const home = /\/(?:Users|home)\/[^/\s"']+\//g;
 const scrub = (report) => {
@@ -47,4 +49,5 @@ for (const [dir, fp] of runs) {
 }
 if (existsSync(join(out, "results.html"))) renameSync(join(out, "results.html"), join(out, "index.html"));
 writeFileSync(join(out, ".nojekyll"), "");
+if (domain) writeFileSync(join(out, "CNAME"), domain + "\n");
 console.log(`results site data: ${Object.keys(data).filter((k) => data[k]).join(", ")}; ${files} change files from ${runs.map(([d]) => d).join(", ")}`);

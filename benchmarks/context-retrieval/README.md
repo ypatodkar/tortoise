@@ -186,17 +186,19 @@ After an interruption, run the same command again. To continue on another machin
 ## Publish the results site
 
 The results page also builds as a standalone static site, published at
-https://ypatodkar.github.io/tortoise/. It reads `work/`, `work-confirm/` and `work-pprjev/` and
+https://tortoise.ypatodkar.com/. It reads `work/`, `work-confirm/` and `work-pprjev/` and
 never writes to them; local paths in error messages are shortened to `~/` in the published copy.
 
 ```sh
 cd frontend
 npm run build:results            # dist-results/: the page, data/results.json and the change files
-npm run preview:results          # check it at http://localhost:4173/tortoise/
+npm run preview:results          # check it at http://localhost:4173/
 ```
 
 Publish by committing the contents of `frontend/dist-results/` to the `gh-pages` branch. GitHub
-Pages serves that branch. Set `RESULTS_BASE` if the site lives at a path other than `/tortoise/`.
+Pages serves that branch at the domain in its `CNAME` file (`RESULTS_DOMAIN`, default
+`tortoise.ypatodkar.com`). For a github.io project address instead, build with
+`RESULTS_DOMAIN= RESULTS_BASE=/tortoise/`.
 
 ## Tests
 
