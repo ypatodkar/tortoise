@@ -417,8 +417,8 @@ export default function PullReview({ repo, pr }) {
               onChange={(e) => setConsent(e.target.checked)}
             />
             <span>
-              I authorize sending this PR’s description, diffs, retrieved source
-              and queries to OpenAI within this allowance.
+              I authorize sending this PR’s filtered title and description,
+              diffs, retrieved source and queries to OpenAI within this allowance.
               {run.embedding_providers?.includes("voyage") &&
                 " I also authorize sending uncached semantic queries to Voyage AI."}
             </span>

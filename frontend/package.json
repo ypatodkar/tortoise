@@ -3,7 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "scripts": { "build": "vite build", "dev": "vite --host 127.0.0.1" },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1",
+    "build:results": "vite build --config vite.results.config.js && node scripts/results-data.mjs",
+    "preview:results": "vite preview --config vite.results.config.js"
+  },
   "dependencies": { "react": "19.3.1", "react-dom": "19.3.1", "lucide-react": "1.70.0" },
   "devDependencies": { "vite": "8.3.5" }
 }

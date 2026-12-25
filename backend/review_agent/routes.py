@@ -69,7 +69,7 @@ def routes(jobs, access, bind, authorize_read):
             if not (os.getenv("OPENAI_API_KEY") or "").strip():
                 raise JobError("Configure OPENAI_API_KEY on the server first.", 503)
             fresh = current_context(repo, number)
-            if fresh != t.context:
+            if fresh != t.context or fresh.prompt_text != t.context.prompt_text:
                 raise JobError(
                     "The PR changed. Prepare a new review before approving it.", 409
                 )

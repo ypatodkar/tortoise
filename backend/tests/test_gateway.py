@@ -46,7 +46,8 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.post({"action": "opened"}).status_code, 400)
         self.assertEqual(self.post({"zen": "hello"}, kind="ping").json["status"], "pong")
         self.assertEqual(self.post(event("closed")).json["status"], "ignored")
-        self.assertEqual(self.post({}, kind="push").json["status"], "ignored")
+        for kind in ("push", "issue_comment", "pull_request_review", "pull_request_review_comment"):
+            self.assertEqual(self.post({}, kind=kind).json["status"], "ignored")
         with patch.dict(app.app.config, GITHUB_WEBHOOK_SECRET=None):
             self.assertEqual(self.post(event()).status_code, 503)
         self.assertFalse(self.path.exists())
