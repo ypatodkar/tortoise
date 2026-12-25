@@ -128,11 +128,13 @@ class Runner:
                 and (not self.oversized(a) or a["split"] == [c.review_window_tokens, c.review_reserve_tokens]))
 
     def missing(self, instance, artifact=None):
-        """What the supplement still needs: (diffctx budgets, whether Aider is due)."""
+        """What the supplement still needs: (diffctx budgets, whether Aider is due). Only for strategies
+        the run has: diffctx's own selections are read by "diffctx" alone, so without it none are due."""
         a = artifact or read_json(self.paths(instance)[0])
         extra = self.extra(instance)
         have = set(a["native"]) | set(extra.get("native", {}))
-        budgets = [b for b in self.config.budgets if str(b) not in have]
+        due = "diffctx" in self.config.strategies
+        budgets = [b for b in self.config.budgets if due and str(b) not in have]
         return budgets, "aider" in self.config.strategies and "aider" not in extra
 
     @staticmethod

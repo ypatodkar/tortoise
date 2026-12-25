@@ -304,6 +304,15 @@ class EndToEnd(unittest.TestCase):
         native = self.stored(second["fingerprint"], "diffctx")["x__one"]
         self.assertEqual(set(native["paper"]), {"4000", "16000", "auto"})
 
+    def test_new_budget_needs_no_repository_without_diffctx(self):
+        # As on a machine with the prepared candidates only: no clone, no diffctx run, no extra file.
+        self.run_once(strategies=("ego", "ppr"))
+        with mock.patch("context_retrieval.runner.RepoCache.checkout", side_effect=FileNotFoundError("no git")):
+            second = self.run_once(strategies=("ego", "ppr"), budgets=(4000, 16000))
+        self.assertEqual(second["evaluated"], 1)
+        self.assertEqual([f for f in second["failures"] if f["instance"] == "x__one"], [])
+        self.assertFalse((self.dir / "work/extra/x__one.json.gz").exists())
+
     def test_unseen_changes_wait_for_a_frozen_configuration(self):
         kw = {"strategies": ("ego",), "pilot_instances": 1, "seed": 43}  # seed 43: x__bad is the pilot
         runner = self.runner(**kw)
