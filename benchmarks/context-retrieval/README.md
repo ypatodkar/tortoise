@@ -125,6 +125,16 @@ python -m context_retrieval cut-report --config configs/cut-confirm.toml --workd
 
 Step 1 chose `ppr_jev_cut@1+10` on the 249 expansion changes by a rule fixed before the run (highest precision at 8K among variants within 3 points of PPR + Jev's recall). Step 2 tested it once on the 249 confirmation changes (run `a4f8681da8af1e7b`, 2026-12-24, $0): against PPR + Jev at 8K, precision 19.2% vs 17.2% (+2.0 pts, clustered CI [+0.6, +3.4]), recall 64.0% vs 63.3% (+0.7 [−1.8, +2.6]), cross-file recall +2.8 [+0.6, +4.8], 7,272 tokens used on average instead of 7,965. It passed its pre-registered rule. See `work-confirm/cut-report.md`.
 
+### A local model in Jev's place
+
+`judge = "local"` sends Jev's questions to an open-weight model behind an OpenAI-compatible endpoint
+(llama.cpp's `llama-server`) instead (`context_retrieval/local_judge.py`). The model's answers go in
+the same cache under `local:<model>`, every Jev-based strategy runs unchanged, and `judge-report`
+compares the run with Jev's on the same changes. [LOCAL-JUDGE.md](LOCAL-JUDGE.md) walks through the whole
+procedure for a desktop GPU: choose the model, tune the stopping rule, test once on the held-out
+changes. `deploy/pack_local_judge.py` packs the data that needs. `judge-export` and `judge-import` move
+a model's answers between machines, so any machine can rebuild the rankings without the model.
+
 ## Cost and time
 
 Measured on 11 repositories, weighted by how often each appears in the dataset. Jev costs use the standard price of $0.042 per million tokens and a deliberately high token estimate.

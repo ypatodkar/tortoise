@@ -1,0 +1,29 @@
+# Local judge, step 1 of 3: choose the model. Run on the work-tune workdir.
+#
+# 25 of the 250 tuning changes (every 10th of local-tune.toml's ids), run once per candidate model with
+# --jev-model local:<alias>. The settings are local-tune.toml's, so the winner's 25 changes are already
+# done when step 2 runs (the changes are not part of the fingerprint).
+#
+# Choice rule, fixed before any run: the model whose PPR + judge recall at 8K is highest in its
+# judge-report (against configs/cut-tune.toml); if two are within 1 point, the faster one.
+ids = ["c3284db4", "409b7811", "18d7bbbc", "2bb4ea7a", "1de1bd3c", "0f495035", "3e497d27", "4606de0b", "36a08326", "98bbaed2", "bdc6ab14", "8d2ac221", "0c4f8d13", "7c4a11fb", "15e5aaa3", "2d984316", "4f88ede2", "7db465d6", "9dcac3ec", "c2f0f2be", "e09a2d75", "9ca0e415", "2a9201a9", "91e6ed53", "0307e40c"]
+instances = 25
+hybrid_ids = ["c3284db4", "1bb5c0b0", "5900c195", "ee10f0e4", "8d36ca39", "3d43f489", "45da4482", "1cae51cc", "7c9ef76c", "e5a3bf2a", "409b7811", "6659fd5a", "faa6b3ac", "2d7a3934", "b9b45262", "6da325be", "2f88019c", "5c82134f", "8c189fda", "18eac778", "18d7bbbc", "1ac0bb81", "42a80be0", "13b74fcf", "2aa6fa4c", "07bb383a", "45db86cf", "aaf309d2", "64fffdfa", "27e1903f", "2bb4ea7a", "d3babcfe", "59dd675b", "9ea927ce", "be0b5fff", "81f2c925", "3d84a3a4", "d1cb6b19", "1a760e52", "c6d3e230", "1de1bd3c", "982277e4", "54ebe590", "b9f9961f", "6809df19", "cf01f471", "59acbd9a", "37f525d2", "afcc47be", "72488b59", "0f495035", "0f94ce4d", "1e195cd6", "634fe9b8", "6b844996", "a47dfbbf", "b8c88ac8", "cdbc5890", "d22bf206", "1ec2c84a", "3e497d27", "41b108ee", "fe080aac", "1ba303a5", "2c512ec3", "2fea5f6b", "3c9b757f", "3d85271b", "3da242a2", "3e92c76b", "4606de0b", "4d9664f3", "6e022940", "73631dc4", "74cafcca", "85c030cf", "9e8a151e", "cedbb0cb", "eb5704a5", "1665de74", "36a08326", "92782c7b", "9a3d9d3f", "ec4f6157", "f0db9a27", "01d1908e", "1081c568", "2f405b15", "5b47b0dd", "87d9772c", "98bbaed2", "b31d2f53", "bb727b6d", "d33de279", "03fdad45", "16860730", "3c69099b", "627665a2", "7acaca55", "aa16b8b2", "bdc6ab14", "c9cd2b2c", "d3133dfb", "05c53458", "0b0f1e0e", "4c3f5d3d", "5aed9f96", "6a53360d", "6cb88b18", "6f9b5ff2", "8d2ac221", "9907b12d", "a7aba10f", "b8bf59e7", "ff629f34", "4df06349", "6efcf999", "09eb0d6d", "5c001746", "ac8400d9", "0c4f8d13", "20f502e0", "2464eadb", "4c132bfd", "512d556b", "5fdd12f6", "607fc4ff", "62badbbf", "64469377", "7c2efe8a", "7c4a11fb", "942d0b14", "ab946da6", "c1f435de", "fcb506a5", "02b5862c", "074f37ac", "07bafddd", "09457b9b", "12d848d7", "15e5aaa3", "183a2a5b", "1ce4c38e", "1d90db61", "1eaeabf4", "20eb5bc8", "227490c2", "27320d49", "28ed0b77", "2d5d4dcd", "2d984316", "2e3d6eae", "2e76c8cd", "31d4fe9d", "42c77239", "46dc77a5", "497deb6f", "4b691a35", "4d207ce8", "4e7b7c81", "4f88ede2", "55a3ef80", "5d44a351", "607f6b9e", "60b000ec", "61a7a81e", "67bcb30f", "681ea2b6", "768d44e5", "7afb30f5", "7db465d6", "7ec77e9c", "83a70168", "84effcbc", "8971eeba", "8d1c297a", "986c9e85", "994d041f", "9a05fe0c", "9c470c46", "9dcac3ec", "a571e81e", "a5ec0eec", "a7a5e8ed", "a8414dbd", "ac127191", "af69d880", "b5cec962", "bdde6d9c", "c20c3c4f", "c2f0f2be", "c4bcf730", "c4c8d376", "cb2c6ff3", "d2a786e2", "d3576321", "d561b333", "da598baa", "dc72c033", "dded0f96", "e09a2d75", "e5236b5f", "ec975b6c", "f667fa43", "fd8123b1", "0f1fd789", "10ab7842", "3b6e6f3a", "78039f77", "9b08d665", "9ca0e415", "a65e43ee", "b9ce6a70", "c26fd1ab", "e647c8ce", "eb1411ba", "66f97093", "7fe6d907", "14ce2fa9", "24342259", "2a9201a9", "2b00c0d1", "37455515", "3f3ff585", "40f09c26", "453fb844", "5188c6bc", "52a91dd8", "5518cb7f", "8b1080ea", "91e6ed53", "9a72b241", "9ff56151", "ac5893a5", "b01e9113", "b110ef6c", "b52bbc24", "34826a6a", "684a3415", "c2e9e5ff", "0307e40c", "18d389e5", "22615f27", "2487b02a", "2bfb742a", "2d1b4a72", "42165c4e", "4f3cb6be", "678fa217", "708894b2"]
+confirmatory = false
+pilot_instances = 0
+strategies = ["ppr", "hybrid", "ppr_jev", "ppr_jev_cut"]
+hybrid_shortlists = [200]
+budgets = [4000, 8000, 16000]
+pilot_budget = 8000
+validation_budget = 8000
+cut_thresholds = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+cut_protect = [0, 5, 10]
+judge = "local"
+jev_model = "local:CHOOSE"
+jev_endpoint = "http://127.0.0.1:8080/v1/chat/completions"
+jev_price_per_mtok = 0
+jev_cost_limit_usd = 0
+jev_concurrency = 1
+jev_timeout_seconds = 600
+jev_retries = 3
+workers = 1

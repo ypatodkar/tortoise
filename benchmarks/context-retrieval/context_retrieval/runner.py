@@ -17,6 +17,7 @@ from .candidates import Candidate, ExportError, export, native, parse
 from .config import INTENT_STRATEGIES, JEV_STRATEGIES, LOCAL_MODEL_STRATEGIES, ROOT, api_key, shortlist_strategy
 from .dataset import GoldSpan, load_gold, select
 from .jev import JevScorer
+from .local_judge import make as make_judge
 from .repos import RepoCache, RepoError, git
 from .scorers import RrfScorer, build, pr_text
 from .semantic import EmbeddingStore
@@ -30,7 +31,7 @@ GOLD = 2  # likewise for the gold files
 EXTRA = 1  # likewise for the supplement files (later budgets, Aider)
 # Code whose change would change a ranking or a metric. A frozen run refuses to continue if it changes.
 FROZEN_CODE = ("aider_map.py", "aider_helper.py", "budget.py", "candidates.py", "config.py", "dataset.py", "gold.py",
-               "jev.py", "metrics.py", "pr_metadata.py", "runner.py", "scorers.py", "semantic.py", "store.py")
+               "jev.py", "local_judge.py", "metrics.py", "pr_metadata.py", "runner.py", "scorers.py", "semantic.py", "store.py")
 
 
 class NotFrozen(RuntimeError):
@@ -92,7 +93,7 @@ class Runner:
         self.cache = JevCache(self.dir / "jev-cache.sqlite3")
         self.repos = RepoCache(self.dir / "repos", config.max_repo_cache_gb, config.min_free_disk_gb, config.keep_repos)
         key = api_key()
-        self.jev = JevScorer(config, self.cache, key) if key else None
+        self.jev = make_judge(config, self.cache, key)
         local = set(config.strategies) & set(LOCAL_MODEL_STRATEGIES)
         self.embeddings = EmbeddingStore(self.dir / "embeddings.sqlite3") if local else None
         self.scorers = build(config, self.jev, self.embeddings)
@@ -496,6 +497,9 @@ class Runner:
         for i in instances:
             groups[i.repo].append(i)
         self.log(f"{len(instances)} instances, {len(groups)} repositories, run {fp}")
+        if self.config.judge == "local" and self.config.workers > 1:
+            self.log("Note: workers > 1 interleaves changes, so the local server cannot reuse each diff from its "
+                     "prompt cache. Use workers = 1.")
         if self.jev is None and set(self.config.strategies) & set(JEV_STRATEGIES):
             self.log("TYPESAFE_API_KEY is not set: skipping jev, hybrid and ppr_jev. Rerun with a key to add them.")
         # One repository per worker, so its clone is shared and removed once finished.
@@ -536,7 +540,8 @@ class Runner:
     def estimate(self):
         """Cost of the Jev work not yet cached, for prepared instances: the largest RRF shortlist, plus
         every candidate where full Jev runs. Shortlists overlap, so each question is counted once."""
-        c, jev = self.config, JevScorer(self.config, self.cache, "unused")
+        c = self.config
+        jev = self.jev if c.judge == "local" else JevScorer(c, self.cache, "unused")
         rows, longest = [], max(c.hybrid_shortlists)
         for i in select(self.parquet, c):
             if not self.prepared(i):

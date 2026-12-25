@@ -83,7 +83,7 @@ def build(workdir, config):
 
     comparisons = [x for x in (compare(s, m) for s in cuts for m in ("recall", "token_precision", "outside_recall")) if x]
     base = board[BASE]["budgets"][BUDGET]
-    out = {"fingerprint": fp, "changes": len(rows), "with_gold": len(gold), "without_gold": len(empty),
+    out = {"fingerprint": fp, "judge": config.jev_model, "changes": len(rows), "with_gold": len(gold), "without_gold": len(empty),
            "repositories": len({repo(i) for i in rows}), "budget": int(BUDGET), "margin": MARGIN,
            "leaderboard": board, "comparisons": comparisons, "failures": [list(f) for f in failures],
            "fresh_questions": sum((r[s].get("api") or {}).get("fresh_questions", 0)
@@ -99,8 +99,11 @@ def build(workdir, config):
         passed = bool(p and r and p["cluster_ci"] and r["cluster_ci"]
                       and p["cluster_ci"][0] > 0 and r["cluster_ci"][0] > -MARGIN)
         out["mode"], out["passed"] = "test", passed
-    (workdir / "cut-report.json").write_text(json.dumps(out, indent=1, default=str))
-    (workdir / "cut-report.md").write_text(markdown(out))
+    # A local judge's report gets its own name, so it never overwrites Jev's in the same workdir.
+    stem = "cut-report" + ("-" + config.jev_model.removeprefix("local:").replace("/", "_") if config.judge == "local" else "")
+    out["report"] = f"{stem}.md"
+    (workdir / f"{stem}.json").write_text(json.dumps(out, indent=1, default=str))
+    (workdir / f"{stem}.md").write_text(markdown(out))
     return out
 
 
@@ -122,6 +125,8 @@ def markdown(r):
              f"{r['changes']} changes ({r['with_gold']} with needed code outside the diff, {r['without_gold']} without) "
              f"from {r['repositories']} repositories, run `{r['fingerprint']}`. Jev questions sent in this run: "
              f"{r['fresh_questions']}.", ""]
+    if r.get("judge", "").startswith("local:"):
+        lines += [f"Judge: the local model `{r['judge']}` in Jev's place; \"Jev\" in the labels below means it.", ""]
     if r["mode"] == "tune":
         lines += ["Rule, fixed before the run: among variants whose recall at 8K is at most 3 points below PPR + Jev's, "
                   "the highest token precision at 8K.", "",

@@ -95,7 +95,10 @@ class Config:
     review_window_tokens: int = 922_000
     review_reserve_tokens: int = 20_000  # instructions, tool definitions and history
     overlap: float = 0.5
-    # Jev
+    # Jev. With judge = "local", an open-weight model served on jev_endpoint (an OpenAI-compatible chat
+    # endpoint such as llama-server's) answers Jev's questions instead (local_judge.py); jev_model is then
+    # "local:<name the server serves>", which keeps its answers and results apart from Jev's.
+    judge: str = "typesafe"
     jev_model: str = "jev-1.16.0"
     jev_endpoint: str = "https://api.typesafe.ai/v1/systemone"
     jev_price_per_mtok: float = 0.042
@@ -143,6 +146,17 @@ class Config:
                                                   or not all(0 <= t <= 4 for t in self.cut_thresholds)
                                                   or min(self.cut_protect) < 0):
             raise ValueError("ppr_jev_cut needs cut_thresholds between 0 and 4 and cut_protect of at least 0")
+        if self.judge not in ("typesafe", "local"):
+            raise ValueError('judge must be "typesafe" or "local"')
+        if self.judge == "local":
+            if not self.jev_model.startswith("local:") or self.jev_model in ("local:", "local:CHOOSE"):
+                raise ValueError('A local judge needs jev_model = "local:<name the server serves>" (or --jev-model)')
+            if self.jev_price_per_mtok != 0:
+                raise ValueError("A local judge costs nothing: set jev_price_per_mtok = 0")
+            if set(self.strategies) & set(INTENT_STRATEGIES):
+                raise ValueError("The local judge has no developer-intent prompt")
+        elif self.jev_model.startswith("local:"):
+            raise ValueError('jev_model "local:..." needs judge = "local"')
         if self.jev_diff_tokens + self.jev_fragment_tokens > 30_000:
             raise ValueError("Diff plus fragment must stay under Jev's 32k per-question limit")
 
@@ -189,6 +203,9 @@ class Config:
             value |= {k: getattr(self, k) for k in ("pr_metadata_sha256", "pr_description_tokens")}
         if "ppr_jev_cut" in self.strategies:
             value |= {k: getattr(self, k) for k in ("cut_thresholds", "cut_protect")}
+        if self.judge == "local":
+            from .local_judge import PROMPT_VERSION
+            value |= {"judge": self.judge, "local_prompt": PROMPT_VERSION}
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
 
 

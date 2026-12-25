@@ -188,6 +188,55 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("ppr_jev_cut@0.5", r["qualifying"])
         self.assertTrue((self.dir / "work/cut-report.md").read_text().startswith("# PPR + Jev with a stopping rule"))
 
+    def test_local_judge_run_compared_with_jev_run(self):
+        from context_retrieval import judge_report
+        from tests.test_local_judge import Llama
+        kw = dict(hybrid_shortlists=(200,), strategies=("ppr", "hybrid", "ppr_jev", "ppr_jev_cut"),
+                  cut_thresholds=(1.0,), cut_protect=(0,))
+        jev = Server()
+        self.addCleanup(jev.close)
+        with mock.patch("context_retrieval.jev.JevScorer._accept", autospec=True) as accept:
+            def fake(self, r, row, latency, state_tokens, batch, price):
+                out = {k: {"score": 1.0, "confidence": 1.0, "probabilities": {}, "tokens": 1, "latency_ms": 1.0}
+                       for k, _, _ in batch}
+                self.cache.settle(row, "ok", len(batch), 0.01, latency, out.items())
+                return out
+            accept.side_effect = fake
+            jev.script = [(200, {}, {})] * 20
+            runner = self.runner("key", jev_endpoint=jev.url, **kw)
+            try:
+                runner.run()
+            finally:
+                runner.close()
+        llama = Llama("tiny")
+        self.addCleanup(llama.close)
+        local = dict(kw, judge="local", jev_model="local:tiny", jev_endpoint=llama.url, jev_price_per_mtok=0,
+                     jev_cost_limit_usd=0, cut_thresholds=(2.0,))
+        runner = self.runner("", **local)  # no API key needed, and Jev's spending does not block it
+        try:
+            fp = runner.run()
+        finally:
+            runner.close()
+        self.assertGreater(len(llama.bodies), 0)
+        self.assertEqual(len(jev.bodies), 1)
+        self.assertIn("x__one", self.stored(fp, "ppr_jev_cut@2"))
+        name = judge_report.build(self.dir / "work", Config(instances=2, min_free_disk_gb=0, **local),
+                                  Config(instances=2, min_free_disk_gb=0, jev_endpoint=jev.url, **kw))
+        r = json.loads((self.dir / "work" / name).with_suffix(".json").read_text())
+        self.assertEqual(name, "judge-report-tiny.md")
+        self.assertEqual((r["changes"], r["ppr_identical"]), (1, 1))
+        self.assertEqual(r["agreement"]["questions"], len(llama.bodies))
+        self.assertEqual(r["speed"]["answers"], len(llama.bodies))
+        # Each run's single stopping rule is compared with the other's.
+        pairs = {(x["local"], x["jev"]) for x in r["comparisons"]}
+        self.assertEqual(r["with_gold"], 1)
+        self.assertTrue({("ppr_jev", "ppr_jev"), ("ppr_jev_cut@2", "ppr_jev_cut@1")} <= pairs)
+        self.assertIn("identical in both runs on 1 of 1", (self.dir / "work" / name).read_text())
+        from context_retrieval import cut_report
+        c = cut_report.build(self.dir / "work", Config(instances=2, min_free_disk_gb=0, **local))
+        self.assertEqual((c["report"], c["mode"]), ("cut-report-tiny.md", "test"))
+        self.assertIn("local model `local:tiny`", (self.dir / "work/cut-report-tiny.md").read_text())
+
     def test_inspection_paper_metrics_and_ratio_budgets(self):
         r = self.run_once(ratios=(1, 5))
         changed = r["instances"][0]["changed_tokens"]

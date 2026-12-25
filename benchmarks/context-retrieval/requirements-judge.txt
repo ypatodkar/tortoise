@@ -1,0 +1,6 @@
+# Enough to run the Jev-based strategies with a local judge (local_judge.py) on prepared candidates,
+# and every report. Preparing candidates needs the full setup (setup.sh: Rust, diffctx).
+numpy>=1.26
+pyarrow>=17
+requests>=2.31,<3
+python-dotenv==1.1.1

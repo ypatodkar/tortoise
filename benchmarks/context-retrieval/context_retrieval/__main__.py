@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import cut_report, intent_report, pr_metadata, report
+from . import cut_report, intent_report, judge_report, local_judge, pr_metadata, report
 from .config import ROOT, load
 from .dataset import patch_lines, representative, select, stratified
 from .runner import Runner
@@ -18,7 +18,7 @@ def main():
     p = argparse.ArgumentParser(prog="context_retrieval", description="Context retrieval benchmark")
     p.add_argument("command", choices=["select", "pick", "cohort", "prepare", "embed", "estimate", "freeze", "run", "report",
                                        "upload", "pr-metadata", "pr-reclean", "intent-cohort", "intent-report",
-                                       "cut-report"])
+                                       "cut-report", "judge-check", "judge-report", "judge-export", "judge-import"])
     p.add_argument("--config", type=Path)
     p.add_argument("--workdir", type=Path, default=Path(os.getenv("CONTEXT_BENCH_DIR") or ROOT / "work"))
     p.add_argument("--dataset", type=Path)
@@ -30,13 +30,17 @@ def main():
     p.add_argument("--strategies", type=csv)
     p.add_argument("--workers", type=int)
     p.add_argument("--jev-cost-limit-usd", type=float)
+    p.add_argument("--jev-model", help='e.g. local:qwen3-4b-instruct-2507, the name llama-server serves (--alias)')
+    p.add_argument("--against", type=Path, help="for judge-report: the config of the Jev run to compare with")
+    p.add_argument("--file", type=Path, help="for judge-export and judge-import: the answers file (.jsonl.gz)")
     p.add_argument("--s3-uri", help="for upload, e.g. s3://bucket/prefix")
     p.add_argument("--count", type=int, default=10, help="for pick and cohort: how many instances")
     p.add_argument("--shard", default="0/1", help="for embed: k/n, every n-th instance from the k-th")
     p.add_argument("--pool", type=csv, default=(), help="for intent-cohort: configs whose hybrid_ids form the pool")
     p.add_argument("--exclude", type=csv, default=(), help="for intent-cohort: instance ids to leave out")
     a = p.parse_args()
-    names = ("instances", "seed", "ids", "languages", "repositories", "strategies", "workers", "jev_cost_limit_usd")
+    names = ("instances", "seed", "ids", "languages", "repositories", "strategies", "workers", "jev_cost_limit_usd",
+             "jev_model")
     config = load(a.config, **{n: getattr(a, n) for n in names})
     dataset = a.dataset or a.workdir / "contextbench_verified.parquet"
 
@@ -115,8 +119,26 @@ def main():
         intent_report.build(a.workdir, config)
         print((a.workdir / "intent-report.md").read_text())
     elif a.command == "cut-report":
-        cut_report.build(a.workdir, config)
-        print((a.workdir / "cut-report.md").read_text())
+        print((a.workdir / cut_report.build(a.workdir, config)["report"]).read_text())
+    elif a.command == "judge-check":
+        sys.exit(0 if local_judge.check(config) else 1)
+    elif a.command == "judge-report":
+        if not a.against:
+            sys.exit("--against configs/<the Jev run>.toml is required")
+        out = judge_report.build(a.workdir, config, load(a.against))
+        print((a.workdir / out).read_text())
+    elif a.command in ("judge-export", "judge-import"):
+        from .store import JevCache
+        if not a.file:
+            sys.exit("--file <answers>.jsonl.gz is required")
+        cache = JevCache(a.workdir / "jev-cache.sqlite3")
+        try:
+            if a.command == "judge-export":
+                print(f"Exported {local_judge.export(cache, config.jev_model, a.file):,} answers of {config.jev_model}")
+            else:
+                print(f"Read {local_judge.load_answers(cache, a.file):,} answers into {a.workdir / 'jev-cache.sqlite3'}")
+        finally:
+            cache.close()
     elif a.command == "report":
         report.build(a.workdir, config.fingerprint())
         print((a.workdir / "report.md").read_text())
@@ -142,6 +164,14 @@ def main():
                 for name, n, tokens, cost in rows:
                     print(f"{name}  {n} Jev questions  {tokens:,} tokens  ${cost:.4f}")
                 cost, spent = sum(r[3] for r in rows), runner.cache.spent()
+                if config.judge == "local":
+                    left = sum(r[1] for r in rows)
+                    done, ms, _ = local_judge.speed(runner.cache, config.jev_model)
+                    pace = (f"at the {ms:,.0f} ms per answer measured so far, about {left * ms / 3.6e6 / config.jev_concurrency:.1f} "
+                            "hours") if done and done >= 20 else "no pace yet (measured after 20 answers)"
+                    print(f"{left:,} questions not yet answered by {config.jev_model} in {len(rows)} prepared instances; "
+                          f"{pace}.")
+                    return
                 print(f"Total for {len(rows)} prepared instances: {sum(r[2] for r in rows):,} tokens, ${cost:.4f} "
                       f"not yet cached (conservative).\nAlready spent in this workdir: ${spent:.4f}. "
                       f"Limit: ${config.jev_cost_limit_usd:.2f}, so ${config.jev_cost_limit_usd - spent:.4f} remains.")
