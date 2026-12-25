@@ -21,7 +21,8 @@ SIZES = ((0, 100), (100, 400), (400, 1600), (1600, None))  # changed-code tokens
 PHASES = ("discovery", "graph_build", "rank", "query_embedding", "mapping", "fusion", "jev_api", "selection", "packing")
 LABELS = {"ego": "EGO", "ppr": "PPR", "bm25": "BM25", "rrf": "RRF", "jev": "Full Jev", "diffctx": "diffctx (native)",
           "union": "EGO ∪ BM25", "semantic": "Semantic", "bm25_semantic": "BM25 + semantic (RRF)", "aider": "Aider RepoMap",
-          "ppr_jev": "PPR + Jev"}
+          "ppr_jev": "PPR + Jev", "ppr_jev_title": "PPR + Jev + PR title",
+          "ppr_jev_desc": "PPR + Jev + PR title and description"}
 ABOUT = {
     "ego": "diffctx's bounded graph expansion around the changed code",
     "ppr": "Personalized PageRank over diffctx's code graph",
@@ -33,6 +34,8 @@ ABOUT = {
     "aider": "Aider's repo-map ranking (fair input), mapped onto the shared candidates",
     "rrf": "EGO, PPR and BM25 fused with reciprocal rank fusion; no API",
     "ppr_jev": "PPR's picks in the edited files; PPR's slots in other files go to RRF + Jev's best remaining picks",
+    "ppr_jev_title": "PPR + Jev, with Jev also shown the pull request's original title",
+    "ppr_jev_desc": "PPR + Jev, with Jev also shown the original title and cleaned description (up to 300 tokens)",
 }
 COHORTS = {
     "pilot": ("Pilot", "The original 50 changes. Exploratory: strategies were examined on them before the expansion."),
@@ -45,12 +48,19 @@ COHORTS = {
 def label(name):
     if name.startswith("hybrid@"):
         return f"RRF + Jev, top {name.split('@')[1]}"
+    if name.startswith("ppr_jev_cut@"):
+        t, _, k = name.split("@")[1].partition("+")
+        return f"PPR + Jev, Jev ≥ {t}" + (f", first {k} edited-file picks kept" if k else "")
     return LABELS.get(name, name)
 
 
 def about(name):
     if name.startswith("hybrid@"):
         return f"Jev reranks the top {name.split('@')[1]} RRF candidates; the rest keep their RRF order"
+    if name.startswith("ppr_jev_cut@"):
+        t, _, k = name.split("@")[1].partition("+")
+        return (f"PPR + Jev's order, keeping only fragments Jev scored at least {t}"
+                + (f" plus PPR's first {k} picks in the edited files" if k else "") + "; stops before the budget is full")
     return ABOUT.get(name, "")
 
 

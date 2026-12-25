@@ -268,3 +268,40 @@ class PprJev(unittest.TestCase):
         self.assertEqual(len(r.ranked), 5)
         self.assertAlmostEqual(r.tokens, 500)
         self.assertGreater(r.cost_usd, 0)
+
+    def test_cut(self):
+        from context_retrieval.candidates import Candidate
+        from context_retrieval.config import Config
+        from context_retrieval.scorers import PprJevCutScorer, build
+
+        def cand(path, n, ppr, ego=0.0, bm25=0.0):
+            return Candidate(path, n, n + 1, "function", f"f{n}", 10, "x", False, {"ppr": ppr, "ego": ego, "bm25": bm25})
+
+        e1, e2 = cand("edited.py", 1, 0.9), cand("edited.py", 10, 0.5)
+        o1, o2 = cand("other.py", 1, 0.8, bm25=0.1), cand("other.py", 10, 0.0, bm25=0.9)
+        t1 = cand("tests/test_x.py", 1, 0.0, ego=0.2)
+        jev_scores = {t1.id: 3.6, o2.id: 2.4, e2.id: 1.5, o1.id: 0.2, e1.id: 0.1}
+
+        class FakeJev:
+            def score(self, diff, candidates, stats):
+                return {c.id: {"score": jev_scores[c.id], "tokens": 100, "latency_ms": 10, "request": 1} for c in candidates}
+
+        diff = "diff --git a/edited.py b/edited.py\n--- a/edited.py\n+++ b/edited.py\n@@ -1,1 +1,1 @@\n-a\n+b\n"
+        timings = {k: {"graph_build_ms": 1.0, "rank_ms": 1.0} for k in ("ego", "ppr", "bm25")}
+        pool = [e1, e2, o1, o2, t1]
+        config = Config(hybrid_shortlists=(200,), strategies=("ppr_jev_cut",), cut_thresholds=(1.5,), cut_protect=(0, 1))
+        rank = lambda t, k: [c.id for c, _ in PprJevCutScorer(FakeJev(), config, t, k).rank(diff, pool, timings).ranked]
+        # PPR + Jev's order is e1, t1, e2, o2, o1; the cut keeps that order and drops Jev < threshold.
+        self.assertEqual(rank(1.5, 0), [t1.id, e2.id, o2.id])
+        self.assertEqual(rank(2.5, 0), [t1.id])
+        # PPR's first edited-file pick survives whatever Jev said.
+        self.assertEqual(rank(2.5, 1), [e1.id, t1.id])
+        # A threshold of 0 keeps every scored fragment, so it is PPR + Jev itself.
+        self.assertEqual(rank(0, 0), [e1.id, t1.id, e2.id, o2.id, o1.id])
+        self.assertEqual(config.names(), ["ppr_jev_cut@1.5", "ppr_jev_cut@1.5+1"])
+        self.assertEqual([s.name for s in build(config, FakeJev())], config.names())
+        with self.assertRaises(ValueError):
+            Config(strategies=("ppr_jev_cut",))
+        # Adding the cut leaves every earlier fingerprint alone.
+        self.assertEqual(Config(strategies=("ppr_jev",)).fingerprint(),
+                         Config(strategies=("ppr_jev",), cut_thresholds=(2,)).fingerprint())

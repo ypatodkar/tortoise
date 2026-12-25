@@ -96,6 +96,35 @@ S3_URI=s3://your-bucket/confirm ./deploy/run-confirm.sh   # the same, then uploa
 
 It uses its own workdir, `work-confirm`, so its Jev ledger starts at $0 and its cap of $2.00 leaves the expansion's ledger alone. Expect about $1.10 of Jev (top 200 on each change; top 100 and `ppr_jev` reuse those answers) and roughly an hour of local work on 8 vCPUs (the README estimates 1–2 hours for 500 changes).
 
+### Developer intent: PPR + Jev with the PR's title and description
+
+[intent50.toml](configs/intent50.toml) compares `ppr_jev` (A) with `ppr_jev_title` (B) and `ppr_jev_desc` (C) on 50 changes. B and C show Jev the PR's original title, or its title and cleaned description (at most 300 estimated tokens), as untrusted data. Everything else is identical, and A's answers come from the earlier runs' caches.
+
+```sh
+python -m context_retrieval pr-metadata --config configs/intent50.toml --workdir work-intent  # needs gh; prints the hash
+python -m context_retrieval pr-reclean  --config configs/intent50.toml --workdir work-intent  # re-clean offline after rule changes
+python -m context_retrieval estimate    --config configs/intent50.toml --workdir work-intent
+python -m context_retrieval freeze      --config configs/intent50.toml --workdir work-intent
+python -m context_retrieval run         --config configs/intent50.toml --workdir work-intent
+python -m context_retrieval intent-report --config configs/intent50.toml --workdir work-intent
+```
+
+Outside a full checkout, set `TORTOISE_PR_TEXT` to a copy of `backend/review_tools/pr_text.py`. Run `edbdf24244bcaa74` (2026-12-24) cost $0.45, and neither B nor C changed recall@8K on any change. See `work-intent/intent-report.md`.
+
+### Stopping rule: PPR + Jev that stops before the budget is full
+
+The packer fills every budget, while the median change needs about 1,650 tokens of gold, so precision at 8K is capped near 32% whatever the ranking. `ppr_jev_cut@T+K` keeps PPR + Jev's order but drops every fragment Jev scored below T (fragments outside the Jev shortlist have no score and are dropped too), except PPR's first K picks in the edited files. The budget becomes a ceiling. It uses PPR + Jev's cached answers, so it costs nothing.
+
+```sh
+python -m context_retrieval run        --config configs/cut-tune.toml    --workdir work-pprjev   # 12 variants; picks one
+python -m context_retrieval cut-report --config configs/cut-tune.toml    --workdir work-pprjev
+python -m context_retrieval freeze     --config configs/cut-confirm.toml --workdir work-confirm  # the pick only
+python -m context_retrieval run        --config configs/cut-confirm.toml --workdir work-confirm
+python -m context_retrieval cut-report --config configs/cut-confirm.toml --workdir work-confirm
+```
+
+Step 1 chose `ppr_jev_cut@1+10` on the 249 expansion changes by a rule fixed before the run (highest precision at 8K among variants within 3 points of PPR + Jev's recall). Step 2 tested it once on the 249 confirmation changes (run `a4f8681da8af1e7b`, 2026-12-24, $0): against PPR + Jev at 8K, precision 19.2% vs 17.2% (+2.0 pts, clustered CI [+0.6, +3.4]), recall 64.0% vs 63.3% (+0.7 [−1.8, +2.6]), cross-file recall +2.8 [+0.6, +4.8], 7,272 tokens used on average instead of 7,965. It passed its pre-registered rule. See `work-confirm/cut-report.md`.
+
 ## Cost and time
 
 Measured on 11 repositories, weighted by how often each appears in the dataset. Jev costs use the standard price of $0.042 per million tokens and a deliberately high token estimate.

@@ -12,23 +12,25 @@ from pathlib import Path
 from . import aider_map as aidermap
 from . import gold as goldmap
 from . import budget, metrics
+from . import pr_metadata
 from .candidates import Candidate, ExportError, export, native, parse
-from .config import JEV_STRATEGIES, LOCAL_MODEL_STRATEGIES, ROOT, api_key, shortlist_strategy
+from .config import INTENT_STRATEGIES, JEV_STRATEGIES, LOCAL_MODEL_STRATEGIES, ROOT, api_key, shortlist_strategy
 from .dataset import GoldSpan, load_gold, select
 from .jev import JevScorer
 from .repos import RepoCache, RepoError, git
-from .scorers import RrfScorer, build
+from .scorers import RrfScorer, build, pr_text
 from .semantic import EmbeddingStore
 from .store import BudgetExceeded, JevCache, Results, read_json, write_json
 
 KEPT = 50  # ranked candidates stored per strategy for inspection
+INTENTS = (("ppr_jev_title", "title"), ("ppr_jev_desc", "description"))  # strategy, PR text it adds
 SHOWN = 8000  # characters of source stored per inspected fragment
 ARTIFACT = 3  # raise when the prepared files change shape
 GOLD = 2  # likewise for the gold files
 EXTRA = 1  # likewise for the supplement files (later budgets, Aider)
 # Code whose change would change a ranking or a metric. A frozen run refuses to continue if it changes.
 FROZEN_CODE = ("aider_map.py", "aider_helper.py", "budget.py", "candidates.py", "config.py", "dataset.py", "gold.py",
-               "jev.py", "metrics.py", "runner.py", "scorers.py", "semantic.py", "store.py")
+               "jev.py", "metrics.py", "pr_metadata.py", "runner.py", "scorers.py", "semantic.py", "store.py")
 
 
 class NotFrozen(RuntimeError):
@@ -94,6 +96,9 @@ class Runner:
         local = set(config.strategies) & set(LOCAL_MODEL_STRATEGIES)
         self.embeddings = EmbeddingStore(self.dir / "embeddings.sqlite3") if local else None
         self.scorers = build(config, self.jev, self.embeddings)
+        # Pull request text for the developer-intent variants; checked against the pinned hash.
+        intent = set(config.strategies) & set(INTENT_STRATEGIES)
+        self.pr = pr_metadata.load(self.dir / config.pr_metadata, config.pr_metadata_sha256) if intent else {}
 
     def paths(self, instance):
         name = instance.instance_id
@@ -286,14 +291,19 @@ class Runner:
         for p in {id(p): p for p in [whole, *parts]}.values():
             # Aider ran once on the whole change; a review unit uses it restricted to its candidates.
             p.scoring_ms["aider"] = extra.get("aider")
+            # The pull request's own text, for the developer-intent variants (never gold).
+            p.scoring_ms["pr"] = self.pr.get(name)
 
         # Rank first; gold is read only after every scorer has returned.
         rankings, stopped = [], None
         for scorer in todo:
             try:
+                # Measured wall time of this call: live for fresh Jev requests, a cache read otherwise.
+                # Reported apart from latency_ms, which charges cached answers what they took when asked.
+                start = time.perf_counter()
                 first = scorer.rank(whole.diff, whole.context, whole.scoring_ms)
                 rest = [first] if parts[0] is whole else [scorer.rank(p.diff, p.context, p.scoring_ms) for p in parts]
-                rankings.append((scorer.name, first, rest))
+                rankings.append((scorer.name, first, rest, (time.perf_counter() - start) * 1000))
             except BudgetExceeded as exc:
                 stopped = exc
             except Exception as exc:
@@ -342,7 +352,7 @@ class Runner:
             info["paper_ceiling"] = paper(whole.changed + whole.context)
             self.results.save(fp, name, "_instance", info)
 
-        for strategy, first, rest in rankings:
+        for strategy, first, rest, wall_ms in rankings:
             order, orders = [x for x, _ in first.ranked], [[x for x, _ in r.ranked] for r in rest]
             phases = dict(first.detail.get("phases", {}))
             start = time.perf_counter()
@@ -350,7 +360,7 @@ class Runner:
             phases["packing"] = (time.perf_counter() - start) * 1000
             data = {"latency_ms": first.latency_ms + phases["packing"], "tokens": first.tokens, "cost_usd": first.cost_usd,
                     "scored": len(order), "phases": phases, "api": first.detail.get("api"),
-                    "offline": first.detail.get("offline"), "views": {}, "selected": {}}
+                    "offline": first.detail.get("offline"), "views": {}, "selected": {}, "wall_ms": wall_ms}
             if parts[0] is not whole:
                 data["units"] = {k: sum(getattr(r, k) for r in rest) for k in ("latency_ms", "tokens", "cost_usd")}
             for view, j in views.items():
@@ -539,13 +549,24 @@ class Runner:
             total = [0, 0, 0.0]
             for p in parts:
                 wanted = {}
-                if "hybrid" in c.strategies and c.runs_hybrid(i.instance_id):
-                    ranked = RrfScorer(c.rrf_k).rank(p.diff, p.context, p.scoring_ms).ranked[:longest]
-                    wanted |= {x.id: x for x, _ in ranked}
+                shortlist = []
+                if set(c.strategies) & {"hybrid", "ppr_jev", "ppr_jev_cut", *INTENT_STRATEGIES} and c.runs_hybrid(i.instance_id):
+                    shortlist = [x for x, _ in RrfScorer(c.rrf_k).rank(p.diff, p.context, p.scoring_ms).ranked[:longest]]
+                    wanted |= {x.id: x for x in shortlist}
                 if "jev" in c.strategies and c.runs_jev(i.instance_id):
                     wanted |= {x.id: x for x in p.context}
                 tokens, cost = jev.estimate_cost(p.diff, list(wanted.values()))
-                total = [total[0] + len(wanted), total[1] + tokens, total[2] + cost]
+                n = len(wanted)
+                # Each intent variant asks the shortlist again with its own PR text; a variant whose
+                # text is the same as another's (or absent) finds its answers in the cache.
+                variants = [intent for name, intent in INTENTS if name in c.strategies]
+                texts = {json.dumps(pr_text(self.pr.get(i.instance_id), v), sort_keys=True) for v in variants}
+                for text in sorted(texts):
+                    pr = json.loads(text)
+                    if pr and shortlist:
+                        more = jev.estimate_cost(p.diff, shortlist, pr)
+                        n, tokens, cost = n + len(shortlist), tokens + more[0], cost + more[1]
+                total = [total[0] + n, total[1] + tokens, total[2] + cost]
             rows.append((i.instance_id, *total))
         return rows
 

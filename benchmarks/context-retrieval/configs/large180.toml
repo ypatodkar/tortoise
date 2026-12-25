@@ -1,0 +1,35 @@
+# Large changes: RRF + Jev top 150 and PPR + Jev on the 180 ContextBench changes with at least 100
+# changed lines that are outside ContextBench Verified (our 500).
+#
+# Dataset: work-large/contextbench-large-100plus.parquet, the rows of the full ContextBench release
+# (data/full.parquet, 1,136 changes) that are not in contextbench_verified.parquet and whose patch adds
+# or removes at least 100 lines. Same columns and gold annotations as Verified. Checked against the
+# official file before any run (see the README section "Large changes").
+#   by language: python 35, go 34, cpp 29, javascript 23, typescript 18, c 17, rust 16, java 8
+#   by origin: Multi-SWE-bench 110, SWE-bench Pro 55, SWE-PolyBench 12, SWE-bench Verified 3
+#
+# One paid pass: Jev scores the RRF top 150 once ("hybrid@150"). PPR + Jev uses exactly those answers
+# (its Jev picks come from the largest shortlist), so it costs nothing more, and the misses of both
+# can be traced to discovery, the shortlist, Jev's ranking, PPR's edited-file picks or packing.
+# EGO, PPR, BM25, RRF and diffctx are local references.
+#
+# Large diffs: Jev sees at most jev_diff_tokens (12,000) of the diff per question, as in every run.
+# Budgets 16K and 32K are added because large changes have more gold; packing costs no Jev requests.
+# Every change is unseen: results are evaluated only under a frozen configuration.
+instances = 180
+confirmatory = true
+strategies = ["ego", "ppr", "bm25", "diffctx", "rrf", "hybrid", "ppr_jev"]
+hybrid_shortlists = [150]
+budgets = [8000, 16000, 32000]
+pilot_budget = 8000
+validation_budget = 8000
+workers = 3
+rayon_threads = 3
+max_repo_cache_gb = 20
+min_free_disk_gb = 15
+# Large repositories and diffs: more time per change than the 600 s default, so fewer drop out.
+instance_timeout_seconds = 1200
+
+# Jev: $0 until the owner approves a cap after `estimate`. Every request reserves its cost first,
+# so with a $0 cap nothing can be sent.
+jev_cost_limit_usd = 0

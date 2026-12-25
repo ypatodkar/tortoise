@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import report
+from . import cut_report, intent_report, pr_metadata, report
 from .config import ROOT, load
 from .dataset import patch_lines, representative, select, stratified
 from .runner import Runner
@@ -16,7 +16,9 @@ def csv(value):
 
 def main():
     p = argparse.ArgumentParser(prog="context_retrieval", description="Context retrieval benchmark")
-    p.add_argument("command", choices=["select", "pick", "cohort", "prepare", "embed", "estimate", "freeze", "run", "report", "upload"])
+    p.add_argument("command", choices=["select", "pick", "cohort", "prepare", "embed", "estimate", "freeze", "run", "report",
+                                       "upload", "pr-metadata", "pr-reclean", "intent-cohort", "intent-report",
+                                       "cut-report"])
     p.add_argument("--config", type=Path)
     p.add_argument("--workdir", type=Path, default=Path(os.getenv("CONTEXT_BENCH_DIR") or ROOT / "work"))
     p.add_argument("--dataset", type=Path)
@@ -31,6 +33,8 @@ def main():
     p.add_argument("--s3-uri", help="for upload, e.g. s3://bucket/prefix")
     p.add_argument("--count", type=int, default=10, help="for pick and cohort: how many instances")
     p.add_argument("--shard", default="0/1", help="for embed: k/n, every n-th instance from the k-th")
+    p.add_argument("--pool", type=csv, default=(), help="for intent-cohort: configs whose hybrid_ids form the pool")
+    p.add_argument("--exclude", type=csv, default=(), help="for intent-cohort: instance ids to leave out")
     a = p.parse_args()
     names = ("instances", "seed", "ids", "languages", "repositories", "strategies", "workers", "jev_cost_limit_usd")
     config = load(a.config, **{n: getattr(a, n) for n in names})
@@ -58,6 +62,61 @@ def main():
         short = lambda i: i.instance_id.rsplit("__", 1)[-1]
         print("hybrid_ids = [" + ", ".join(f'"{short(i)}"' for i in pilot + sorted(chosen, key=lambda i: i.instance_id))
               + "]")
+    elif a.command == "pr-metadata":
+        # Pull request title and description as opened, for every instance; paste the printed hash
+        # into the config as pr_metadata_sha256.
+        rows = select(dataset, load(None, instances=500))
+        records = pr_metadata.build(rows, config.pr_description_tokens)
+        digest = pr_metadata.write(a.workdir / config.pr_metadata, records, config.pr_description_tokens)
+        by = {}
+        for r in records.values():
+            by[r["status"]] = by.get(r["status"], 0) + 1
+        quality = {}
+        for r in records.values():
+            if pr_metadata.usable(r):
+                quality[r["quality"]] = quality.get(r["quality"], 0) + 1
+        print(f"{len(records)} instances: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+        print("Usable, by description quality: " + ", ".join(f"{k} {v}" for k, v in sorted(quality.items())))
+        print(f'pr_metadata_sha256 = "{digest}"')
+    elif a.command == "pr-reclean":
+        # Clean the fetched original descriptions again with the current rules (no GitHub access);
+        # paste the printed hash into the config as pr_metadata_sha256.
+        path = a.workdir / config.pr_metadata
+        records = pr_metadata.reclean(pr_metadata.load(path, config.pr_metadata_sha256), config.pr_description_tokens)
+        digest = pr_metadata.write(path, records, config.pr_description_tokens)
+        ids = set(config.ids)
+        quality = {}
+        for r in records.values():
+            if pr_metadata.usable(r) and (not ids or r["instance_id"].rsplit("__", 1)[-1] in ids):
+                quality[r["quality"]] = quality.get(r["quality"], 0) + 1
+        print("Usable" + (" in the config's ids" if ids else "") + ", by description quality: "
+              + ", ".join(f"{k} {v}" for k, v in sorted(quality.items())))
+        print(f'pr_metadata_sha256 = "{digest}"')
+    elif a.command == "intent-cohort":
+        # `count` instances with usable pull request text, from the pool where PPR + Jev's answers are
+        # cached, by the same stratified sampling as the expansion. Never reads gold or results.
+        pool = set()
+        for path in a.pool:
+            pool |= set(load(path).hybrid_ids)
+        records = pr_metadata.load(a.workdir / config.pr_metadata, config.pr_metadata_sha256)
+        short = lambda i: i.instance_id.rsplit("__", 1)[-1]
+        rows = [i for i in select(dataset, load(None, instances=500))
+                if short(i) in pool and short(i) not in a.exclude and pr_metadata.usable(records.get(i.instance_id))]
+        chosen = sorted(stratified(rows, a.count, config.seed), key=lambda i: i.instance_id)
+        print(f"# {len(rows)} eligible; {len(chosen)} chosen")
+        for key in ("language", "quality"):
+            by = {}
+            for i in chosen:
+                value = i.language if key == "language" else records[i.instance_id]["quality"]
+                by[value] = by.get(value, 0) + 1
+            print(f"# by {key}: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+        print("ids = [" + ", ".join(f'"{short(i)}"' for i in chosen) + "]")
+    elif a.command == "intent-report":
+        intent_report.build(a.workdir, config)
+        print((a.workdir / "intent-report.md").read_text())
+    elif a.command == "cut-report":
+        cut_report.build(a.workdir, config)
+        print((a.workdir / "cut-report.md").read_text())
     elif a.command == "report":
         report.build(a.workdir, config.fingerprint())
         print((a.workdir / "report.md").read_text())

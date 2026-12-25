@@ -1,0 +1,59 @@
+# Developer intent: does PPR + Jev 200 improve when Jev also sees the pull request's own text?
+#
+#   A  ppr_jev        PPR + Jev 200, the preferred strategy (diff and candidate only)
+#   B  ppr_jev_title  A, with the PR title in Jev's state
+#   C  ppr_jev_desc   A, with the PR title and cleaned description (at most 300 estimated tokens)
+#
+# Everything else is identical to the confirmed PPR + Jev run (confirm249.toml): candidates, PPR,
+# RRF, the top-200 shortlist, Jev model and limits, packing, and the 8K budget. Only Jev's state and
+# task text differ (prompt version "2-intent"), so B and C have their own cache entries while A's
+# answers come from the earlier runs' caches. PR text treated as untrusted data in the task, which
+# also tells Jev to follow the diff where the text and the diff disagree.
+#
+# PR text: `pr-metadata` fetched each PR's title and description as they were when it was opened
+# (before any rename or review-time edit), checked that the PR contains every file the patch changes,
+# and cleaned it with Tortoise's reviewer_text plus template, checklist and bot-summary removal.
+# No comments, reviews, later commits, gold or results are read. The file is pinned by its hash.
+# Cleaning v2 (before any B or C request): re-cleaned offline from the stored original text with
+# `pr-reclean`, adding rules for templates found in the sample (Ansible ISSUE TYPE, Hugging Face "Who
+# can review?", yt-dlp's template wrapper, empty code blocks, "NO ENTRY" release notes, lone @mentions).
+# The 50 ids do not depend on description text, so the cohort is unchanged.
+#
+# PPR, RRF and RRF + Jev top 200 run as references (all local or cached): RRF's ranks show whether a
+# missed span was in Jev's shortlist at all. They are not part of the decision.
+#
+# Decision rule, fixed before the run (see intent_report.py): adopt a variant only if its recall gain
+# over A at 8K is positive and significant after Holm correction (repository-clustered bootstrap);
+# a gain of at least 2 points whose interval includes zero is "promising: confirm on held-out
+# changes"; otherwise "do not adopt". A first look on 50 changes is exploratory whatever it shows.
+#
+# The 50 changes, chosen before any run with
+#   python -m context_retrieval intent-cohort --config configs/intent50.toml --workdir work-intent \
+#     --pool configs/expansion500.toml,configs/confirm249.toml --exclude 6cb88b18,8fcb53e6 --count 50
+# from the 498 changes where PPR + Jev's answers are cached, keeping only those with a usable PR
+# (found, verified, original title available), by the expansion's stratified sampling (language
+# share; within a language by repository, patch size and a seeded hash). Gold and results unused.
+#   490 eligible; by language: c 2, cpp 1, go 4, java 1, javascript 6, python 27, rust 2, typescript 7
+#   by description quality: detailed 7, medium 23, short 14, none 4, unknown 2 (after cleaning v2: detailed 6, medium 23, short 14, none 5, unknown 2)
+ids = ["0f495035", "0f94ce4d", "6a4e21e9", "0e3febd0", "3deeea9c", "52c152ba", "1665de74", "01d1908e", "3d84a3a4", "98bbaed2", "d33de279", "0e4346f7", "1b6e3d94", "1ac0bb81", "2aa6fa4c", "5aed9f96", "6f9b5ff2", "40a717e5", "2464eadb", "cf01f471", "fcb506a5", "1a760e52", "1eaeabf4", "3185b834", "3e44d93a", "42a80be0", "4f685b8e", "58d0e27a", "607f6b9e", "6f3e4cd9", "7489fdd8", "9dcac3ec", "a14d0e2e", "a571e81e", "abb9b8b0", "abfdb2c5", "ac127191", "c4c8d376", "e2250ebc", "59dd675b", "9d623e73", "17a093c8", "4a329645", "2f88019c", "37455515", "40f09c26", "b110ef6c", "1de1bd3c", "4f3cb6be", "7dfdbbd1"]
+hybrid_ids = ["0f495035", "0f94ce4d", "6a4e21e9", "0e3febd0", "3deeea9c", "52c152ba", "1665de74", "01d1908e", "3d84a3a4", "98bbaed2", "d33de279", "0e4346f7", "1b6e3d94", "1ac0bb81", "2aa6fa4c", "5aed9f96", "6f9b5ff2", "40a717e5", "2464eadb", "cf01f471", "fcb506a5", "1a760e52", "1eaeabf4", "3185b834", "3e44d93a", "42a80be0", "4f685b8e", "58d0e27a", "607f6b9e", "6f3e4cd9", "7489fdd8", "9dcac3ec", "a14d0e2e", "a571e81e", "abb9b8b0", "abfdb2c5", "ac127191", "c4c8d376", "e2250ebc", "59dd675b", "9d623e73", "17a093c8", "4a329645", "2f88019c", "37455515", "40f09c26", "b110ef6c", "1de1bd3c", "4f3cb6be", "7dfdbbd1"]
+instances = 50
+confirmatory = true
+pilot_budget = 8000
+validation_budget = 8000
+budgets = [8000]
+strategies = ["ppr", "rrf", "hybrid", "ppr_jev", "ppr_jev_title", "ppr_jev_desc"]
+hybrid_shortlists = [200]
+workers = 3
+rayon_threads = 3
+max_repo_cache_gb = 20
+min_free_disk_gb = 15
+
+pr_metadata = "pr-metadata.json"
+pr_metadata_sha256 = "0688fd0e5c5ec5de9003b2bfab1758fa2d0b1ba6e4e3b42cfab80d0ab7c9688c"
+pr_description_tokens = 300
+
+# Jev: this workdir's ledger starts at $0 (A's answers are copied in, no requests). Estimate after
+# cleaning v2 (2026-12-24): A $0.0000 uncached; B and C 13,868,531 conservative tokens, $0.5825.
+# The cap is the $0.65 the owner authorized for B and C; every request reserves its cost first.
+jev_cost_limit_usd = 0.65

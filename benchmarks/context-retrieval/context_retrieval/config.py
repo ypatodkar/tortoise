@@ -16,9 +16,17 @@ ROOT = Path(__file__).resolve().parent.parent
 # "semantic" ranks by a local embedding model; "bm25_semantic" fuses BM25 and semantic with RRF.
 # "aider" is Aider's repo-map ranking mapped onto the shared candidates.
 # "ppr_jev" keeps PPR's picks in the edited files and gives PPR's other slots to RRF + Jev.
-STRATEGIES = ("ego", "ppr", "bm25", "diffctx", "union", "semantic", "bm25_semantic", "aider", "rrf", "hybrid", "jev",
-              "ppr_jev")
-JEV_STRATEGIES = ("jev", "hybrid", "ppr_jev")
+# "ppr_jev_title" and "ppr_jev_desc" are the same, with Jev also shown the pull request's title, or its
+# title and cleaned description (developer intent; see pr_metadata.py).
+INTENT_STRATEGIES = ("ppr_jev_title", "ppr_jev_desc")
+# "ppr_jev_cut" is PPR + Jev with a stopping rule: it keeps only fragments Jev scored at least T, so a
+# budget becomes a ceiling instead of a target. One strategy per threshold in `cut_thresholds` and
+# protected count in `cut_protect`, stored as "ppr_jev_cut@T" or "ppr_jev_cut@T+K".
+# Run by default; the intent variants run only when a config names them, so earlier defaults hold.
+DEFAULT_STRATEGIES = ("ego", "ppr", "bm25", "diffctx", "union", "semantic", "bm25_semantic", "aider", "rrf", "hybrid",
+                      "jev", "ppr_jev")
+STRATEGIES = DEFAULT_STRATEGIES + INTENT_STRATEGIES + ("ppr_jev_cut",)
+JEV_STRATEGIES = ("jev", "hybrid", "ppr_jev", "ppr_jev_cut") + INTENT_STRATEGIES
 LOCAL_MODEL_STRATEGIES = ("semantic", "bm25_semantic")
 EVALUATION = 3  # raise when metrics change, so stored results are recomputed
 
@@ -40,7 +48,7 @@ class Config:
     repositories: tuple = ()
     require_outside_gold: bool = False
     # Strategies
-    strategies: tuple = STRATEGIES
+    strategies: tuple = DEFAULT_STRATEGIES
     ppr_alpha: float = 0.60
     rrf_k: int = 60
     # Jev reranks the top N RRF candidates; each N is its own strategy, "hybrid@N".
@@ -58,6 +66,17 @@ class Config:
     # Every instance is unseen, even with no pilot: evaluate only under a frozen configuration.
     # Not part of the fingerprint, like the other cohort settings.
     confirmatory: bool = False
+    # Developer-intent variants read the pull request's title and cleaned description from this file
+    # in the workdir (written by `pr-metadata`). Its SHA-256 is pinned here, so a run cannot quietly
+    # use different text; descriptions are cut to this many estimated tokens.
+    pr_metadata: str = "pr-metadata.json"
+    pr_metadata_sha256: str = ""
+    pr_description_tokens: int = 300
+    # PPR + Jev with a stopping rule ("ppr_jev_cut"): keep a fragment only if Jev scored it at least
+    # T (0 to 4). Fragments outside the Jev shortlist have no score and are dropped, except that PPR's
+    # first K picks in the edited files are always kept. One strategy per (T, K) pair.
+    cut_thresholds: tuple = ()
+    cut_protect: tuple = (0,)
     # Local embedding model for "semantic" (chosen on throughput: 297 fragments/s on an M3 Pro).
     semantic_model: str = "ibm-granite/granite-embedding-small-english-r2"
     semantic_fragment_tokens: int = 512  # model tokens per candidate (path, symbol, code)
@@ -118,6 +137,12 @@ class Config:
             raise ValueError("ratios must be at least 1 (1:1 context to changed code)")
         if self.review_window_tokens - self.review_reserve_tokens < 1000:
             raise ValueError("review_window_tokens must leave at least 1,000 tokens after the reserve")
+        if set(self.strategies) & set(INTENT_STRATEGIES) and not self.pr_metadata_sha256:
+            raise ValueError("Developer-intent strategies need pr_metadata_sha256 (printed by pr-metadata)")
+        if "ppr_jev_cut" in self.strategies and (not self.cut_thresholds or not self.cut_protect
+                                                  or not all(0 <= t <= 4 for t in self.cut_thresholds)
+                                                  or min(self.cut_protect) < 0):
+            raise ValueError("ppr_jev_cut needs cut_thresholds between 0 and 4 and cut_protect of at least 0")
         if self.jev_diff_tokens + self.jev_fragment_tokens > 30_000:
             raise ValueError("Diff plus fragment must stay under Jev's 32k per-question limit")
 
@@ -125,8 +150,17 @@ class Config:
         """Stored strategy names, with one hybrid per shortlist size."""
         out = []
         for s in self.strategies:
-            out += [f"hybrid@{n}" for n in sorted(self.hybrid_shortlists)] if s == "hybrid" else [s]
+            if s == "hybrid":
+                out += [f"hybrid@{n}" for n in sorted(self.hybrid_shortlists)]
+            elif s == "ppr_jev_cut":
+                out += [cut_name(t, k) for t, k in self.cuts()]
+            else:
+                out.append(s)
         return out
+
+    def cuts(self):
+        """(threshold, protected) pairs for "ppr_jev_cut", in a fixed order."""
+        return [(t, k) for t in sorted(self.cut_thresholds) for k in sorted(self.cut_protect)]
 
     def runs_jev(self, instance_id):
         return matches(instance_id, self.jev_ids)
@@ -151,12 +185,20 @@ class Config:
             value |= {k: getattr(self, k) for k in ("semantic_model", "semantic_fragment_tokens", "semantic_query_tokens")}
         if "aider" in self.strategies:
             value["aider_version"] = self.aider_version
+        if set(self.strategies) & set(INTENT_STRATEGIES):
+            value |= {k: getattr(self, k) for k in ("pr_metadata_sha256", "pr_description_tokens")}
+        if "ppr_jev_cut" in self.strategies:
+            value |= {k: getattr(self, k) for k in ("cut_thresholds", "cut_protect")}
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def shortlist_strategy(name):
     """Strategies that call Jev on the RRF shortlist, so run only on `hybrid_ids`."""
-    return name.startswith("hybrid@") or name == "ppr_jev"
+    return name.startswith(("hybrid@", "ppr_jev_cut@")) or name == "ppr_jev" or name in INTENT_STRATEGIES
+
+
+def cut_name(threshold, protected):
+    return f"ppr_jev_cut@{threshold:g}" + (f"+{protected}" if protected else "")
 
 
 def matches(instance_id, ids):

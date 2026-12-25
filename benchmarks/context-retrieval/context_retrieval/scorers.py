@@ -116,11 +116,11 @@ class JevRanker:
     def __init__(self, jev, config):
         self.jev, self.config = jev, config
 
-    def ask(self, diff, candidates):
+    def ask(self, diff, candidates, pr=None):
         """Answers plus usage. Cost and time are attributed per answer, so a run that finds an
         answer in the cache reports what it would have cost and taken on its own."""
         stats = {}
-        answers = self.jev.score(diff, candidates, stats)
+        answers = self.jev.score(diff, candidates, stats, pr) if pr else self.jev.score(diff, candidates, stats)
         values = list(answers.values())
         tokens = sum(a["tokens"] for a in values)
         usage = {"questions": len(values), "fresh_questions": stats.get("sent", 0),
@@ -135,21 +135,36 @@ class JevRanker:
                        tokens=tokens, cost_usd=cost, detail={"api": usage})
 
 
-class HybridScorer(JevRanker):
-    """RRF shortlist of `n` reranked by Jev; the rest keep their RRF order below it."""
+def pr_text(record, intent):
+    """The pull request text a developer-intent variant shows Jev, or None for the baseline.
+    "title" gives the title; "description" adds the cleaned description. Missing parts are left out,
+    so a change without a description asks the title variant's question, and one without a title
+    asks the baseline's."""
+    record = record or {}
+    title, description = (record.get("title") or "").strip(), (record.get("description") or "").strip()
+    if not intent or not title:
+        return None
+    return {"title": title} | ({"description": description} if intent == "description" and description else {})
 
-    def __init__(self, jev, config, n):
+
+class HybridScorer(JevRanker):
+    """RRF shortlist of `n` reranked by Jev; the rest keep their RRF order below it. With `intent`,
+    Jev also sees the pull request's text, from timings["pr"]; the shortlist is unchanged."""
+
+    def __init__(self, jev, config, n, intent=None):
         super().__init__(jev, config)
-        self.n, self.name = n, f"hybrid@{n}"
+        self.n, self.name, self.intent = n, f"hybrid@{n}", intent
 
     def rank(self, diff, candidates, timings):
         base = RrfScorer(self.config.rrf_k).rank(diff, candidates, timings)
         head = [c for c, _ in base.ranked[: self.n]]
-        answers, tokens, cost, latency, usage = self.ask(diff, head)
+        pr = pr_text(timings.get("pr"), self.intent)
+        answers, tokens, cost, latency, usage = self.ask(diff, head, pr)
         # Shift Jev scores above every RRF score (< 1) to keep one ordered scale.
         ranked = order([(c, 1 + answers[c.id]["score"]) for c in head]) + base.ranked[self.n :]
         return ranking(ranked, base.detail["phases"] | {"jev_api": latency}, tokens=tokens, cost_usd=cost,
-                       detail={"api": usage, "shortlist": len(head)})
+                       detail={"api": usage, "shortlist": len(head)}
+                       | ({"pr_text": sorted(pr or {})} if self.intent else {}))
 
 
 class PprJevScorer(HybridScorer):
@@ -158,18 +173,21 @@ class PprJevScorer(HybridScorer):
     Duplicates are dropped and the rest of the RRF + Jev ranking follows. Uses the same Jev answers
     as that hybrid, and is charged their full cost."""
 
-    def __init__(self, jev, config):
-        super().__init__(jev, config, max(config.hybrid_shortlists))
-        self.name = "ppr_jev"
+    NAMES = {None: "ppr_jev", "title": "ppr_jev_title", "description": "ppr_jev_desc"}
 
-    def rank(self, diff, candidates, timings):
+    def __init__(self, jev, config, intent=None):
+        super().__init__(jev, config, max(config.hybrid_shortlists), intent)
+        self.name = self.NAMES[intent]
+
+    def slots(self, diff, candidates, timings):
+        """(order, hybrid ranking, ids of PPR's picks in the edited files, start time of the fusion)."""
         from .budget import parse_pieces
-        hybrid = super().rank(diff, candidates, timings)  # RRF already ranks with PPR
+        hybrid = HybridScorer.rank(self, diff, candidates, timings)  # RRF already ranks with PPR
         ppr = DiffctxScorer("ppr").rank(diff, candidates, timings)
         start = time.perf_counter()
         edited = {p.new_path for p in parse_pieces(diff) if p.new_path}
         jev = iter(c for c, _ in hybrid.ranked)
-        out, used = [], set()
+        out, used, kept = [], set(), []
 
         def take(c):
             if c is not None and c.id not in used:
@@ -177,13 +195,42 @@ class PprJevScorer(HybridScorer):
                 out.append(c)
 
         for c, _ in ppr.ranked:
+            if c.path in edited and c.id not in used:
+                kept.append(c.id)
             take(c if c.path in edited else next((x for x in jev if x.id not in used), None))
         for c, _ in hybrid.ranked:
             take(c)
+        return out, hybrid, kept, start
+
+    def finish(self, out, hybrid, start):
         ranked = [(c, 1 / n) for n, c in enumerate(out, 1)]
         phases = hybrid.detail["phases"] | {"fusion": hybrid.detail["phases"].get("fusion", 0.0) + (time.perf_counter() - start) * 1000}
         return ranking(ranked, phases, tokens=hybrid.tokens, cost_usd=hybrid.cost_usd,
-                       detail={"api": hybrid.detail["api"], "shortlist": hybrid.detail["shortlist"]})
+                       detail={k: hybrid.detail[k] for k in ("api", "shortlist", "pr_text") if k in hybrid.detail})
+
+    def rank(self, diff, candidates, timings):
+        out, hybrid, _, start = self.slots(diff, candidates, timings)
+        return self.finish(out, hybrid, start)
+
+
+class PprJevCutScorer(PprJevScorer):
+    """PPR + Jev with a stopping rule. Same order, but a fragment stays only if Jev scored it at least
+    `threshold`; fragments outside the Jev shortlist have no score and are dropped. PPR's first
+    `protected` picks in the edited files stay whatever Jev said. The ranking ends there, so the
+    packer stops early instead of filling the budget. Uses the same Jev answers as PPR + Jev."""
+
+    def __init__(self, jev, config, threshold, protected=0):
+        from .config import cut_name
+        super().__init__(jev, config)
+        self.threshold, self.protected, self.name = threshold, protected, cut_name(threshold, protected)
+
+    def rank(self, diff, candidates, timings):
+        out, hybrid, kept, start = self.slots(diff, candidates, timings)
+        # The hybrid gives every shortlisted fragment 1 + its Jev score; the rest keep RRF scores (< 1).
+        jev = {c.id: score - 1 for c, score in hybrid.ranked[: hybrid.detail["shortlist"]]}
+        safe = set(kept[: self.protected])
+        out = [c for c in out if c.id in safe or jev.get(c.id, -1) >= self.threshold]
+        return self.finish(out, hybrid, start)
 
 
 def build(config, jev=None, embeddings=None):
@@ -209,4 +256,10 @@ def build(config, jev=None, embeddings=None):
             out += [HybridScorer(jev, config, n) for n in sorted(config.hybrid_shortlists)]
         elif name == "ppr_jev" and jev is not None:
             out.append(PprJevScorer(jev, config))
+        elif name == "ppr_jev_cut" and jev is not None:
+            out += [PprJevCutScorer(jev, config, t, k) for t, k in config.cuts()]
+        elif name == "ppr_jev_title" and jev is not None:
+            out.append(PprJevScorer(jev, config, "title"))
+        elif name == "ppr_jev_desc" and jev is not None:
+            out.append(PprJevScorer(jev, config, "description"))
     return out
