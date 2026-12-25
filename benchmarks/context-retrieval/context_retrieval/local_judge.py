@@ -133,7 +133,9 @@ class LocalJudge(JevScorer):
             q["instructions"]["candidate"]["source_code"] = clip(q["instructions"]["candidate"]["source_code"],
                                                                  REDUCED_FRAGMENT_TOKENS)
         body = {"model": model_name(self.c.jev_model), "messages": messages(state, q), "max_tokens": 1,
-                "temperature": 0, "logprobs": True, "top_logprobs": TOP_LOGPROBS, "cache_prompt": True}
+                "temperature": 0, "logprobs": True, "top_logprobs": TOP_LOGPROBS, "cache_prompt": True,
+                # Hybrid thinking models (Qwen3 family) answer at once; templates without the switch ignore it.
+                "chat_template_kwargs": {"enable_thinking": False}}
         failure = None
         for attempt in range(self.c.jev_retries + 1):
             start = time.monotonic()
@@ -248,8 +250,8 @@ def check(config, log=print):
     first, second = answers
     problems = []
     if min(first["digit_mass"], second["digit_mass"]) < 0.5:
-        problems.append("the first token is often not a digit 0-4: check the model's chat template, "
-                        "or use a non-thinking instruct model")
+        problems.append("the first token is often not a digit 0-4: the model may be thinking first (start "
+                        "llama-server with --jinja, or add --reasoning-budget 0) or its chat template is off")
     if second["evaluated_tokens"] is not None and second["evaluated_tokens"] > 0.5 * second["tokens"]:
         problems.append("the second request recomputed the shared diff: prompt caching is off; runs will be "
                         "several times slower (use llama-server, one slot, cache_prompt on)")

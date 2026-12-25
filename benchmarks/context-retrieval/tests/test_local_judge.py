@@ -101,6 +101,7 @@ class LocalJudgeTest(unittest.TestCase):
                          {c.id: round((0.8 * (i % 5) + 0.15 * ((i + 1) % 5)) / 0.95, 2) for i, c in enumerate(picks)})
         body = self.server.bodies[0]
         self.assertEqual((body["max_tokens"], body["temperature"], body["logprobs"], body["model"]), (1, 0, True, "tiny"))
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
         prefixes = {b["messages"][1]["content"].split("<candidate>")[0] for b in self.server.bodies}
         self.assertEqual(len(prefixes), 1)  # everything before the candidate is shared
         self.assertEqual(len({json.dumps(b["messages"][0]) for b in self.server.bodies}), 1)

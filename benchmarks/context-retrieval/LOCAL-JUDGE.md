@@ -39,7 +39,7 @@ compared with Jev's on identical changes and identical candidates.
 ## The hardware, and what that means for the model
 
 The PC has an i7-7700-class CPU (4 cores), 24 GB of RAM and a GTX 1080 or 1080 Ti (Pascal, 8 or 11 GB).
-Pascal has no tensor cores and slow FP16, so in practice only quantised dense models of about 8B
+Pascal has no tensor cores and slow FP16, so in practice only quantised dense models of about 9B
 parameters or fewer run fast enough. Each step asks about 50,000 questions (up to 200 per change, about
 250 changes). Two consequences:
 
@@ -48,26 +48,46 @@ parameters or fewer run fast enough. Each step asks about 50,000 questions (up t
   the last prompt in its cache, so for the second and later candidates of a change it only computes the
   candidate part. This is what makes the run take hours rather than days. It only works with **one
   server slot (`-np 1`) and `workers = 1`**, which the configs already set.
-- **Only non-thinking instruct models.** The score is read from the first generated token. A model that
-  "thinks" first emits thinking tokens there.
+- **No thinking.** The score is read from the first generated token. Every request asks the chat template
+  to switch thinking off (`enable_thinking: false`, which needs `--jinja`). `judge-check` fails if the
+  first token still is not a digit; then also start the server with `--reasoning-budget 0`.
 
-Models to compare in step 3:
+### Models
 
-| Alias (use it as `--alias` and in `local:<alias>`) | Hugging Face GGUF | File | Size |
+The user chose these two for the bake-off in step 3, run one after the other:
+
+| Alias (use it as `--alias` and in `local:<alias>`) | Model | Quantisation | Size |
+| --- | --- | --- | --- |
+| `qwen3.5-4b` | Qwen3.5-4B | Q8_0 | ~4.5 GB |
+| `qwen3.5-9b` | Qwen3.5-9B | Q5_K_M | ~6.5–7 GB |
+
+They are newer than the instructions' author knows, so check before use:
+
+- **Find the GGUFs.** Look on huggingface.co for the official Qwen GGUF repositories, or failing those
+  unsloth's or bartowski's. Note the exact repository and file in NOTES.md.
+- **Text only.** If the model also handles images, download only the main `.gguf`, not the `mmproj`
+  file.
+- **A recent llama.cpp build.** Use one that supports the model's architecture.
+
+Then run `judge-check` (step 2) on each. A model that cannot pass it is out of the bake-off. This is
+most likely if its architecture keeps a recurrent state that llama.cpp cannot reuse across prompts
+(as Qwen3-Next did): every question would recompute the whole diff, and the run would take days.
+
+Fallbacks, only for a model that fails `judge-check`. Both are non-thinking models known to work with
+llama.cpp:
+
+| Alias | Hugging Face GGUF | File | Size |
 | --- | --- | --- | --- |
 | `qwen3-4b-instruct-2507` | `unsloth/Qwen3-4B-Instruct-2507-GGUF` | `Qwen3-4B-Instruct-2507-Q8_0.gguf` | ~4.3 GB |
 | `qwen2.5-coder-7b-instruct` | `bartowski/Qwen2.5-Coder-7B-Instruct-GGUF` | `Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf` | ~5.4 GB |
 
-Check the exact repository and file names on huggingface.co before downloading; if one has moved, use an
-equivalent GGUF of the same model and quantisation and note it. These were chosen for fitting the card
-with a 24K context and still being fast: a small strong general instruct model, and a code-specialised
-7B. If a newer non-thinking instruct model of at most about 8B parameters exists by the time you read
-this, with a GGUF of at most 6 GB, you may add it as a third candidate. Do this in step 3 only, never
-later. Not suitable:
+Not suitable:
 
 - 30B mixture-of-experts models (too big for the card; CPU offload is far too slow on 4 cores).
-- Reasoning ("thinking") models.
+- Models that cannot answer without reasoning first.
 - Dedicated rerankers (they answer yes or no, not the 0 to 4 rubric).
+
+No other model may be added after step 3 starts.
 
 ## Step 0: get the code
 
@@ -128,18 +148,18 @@ the fallback. Download the models into a `models/` folder outside the repository
 Start the server for one model at a time, and leave it running in its own terminal:
 
 ```bash
-llama-server -m models/Qwen3-4B-Instruct-2507-Q8_0.gguf --alias qwen3-4b-instruct-2507 \
+llama-server -m models/<the 4B file>.gguf --alias qwen3.5-4b \
   -ngl 999 -c 24576 -np 1 --jinja --host 127.0.0.1 --port 8080
 ```
 
 Its log must show every layer offloaded to the GPU. If the card has 8 GB and loading fails, use
-`-c 16384`. A prompt too long for the context is retried once with a shorter diff and fragment, and
+`-c 16384` (try this first for the 9B if it does not load at 24576). A prompt too long for the context is retried once with a shorter diff and fragment, and
 marked `reduced` in its answer; a few are fine.
 
 Then check it, as a run would use it:
 
 ```bash
-PY -m context_retrieval judge-check --config configs/local-bakeoff.toml --jev-model local:qwen3-4b-instruct-2507
+PY -m context_retrieval judge-check --config configs/local-bakeoff.toml --jev-model local:qwen3.5-4b
 ```
 
 It must print `OK`. It checks three things:
@@ -152,7 +172,7 @@ It must print `OK`. It checks three things:
 It also checks that the changed function scores above an unrelated one. Repeat for each model when you
 start its server.
 
-## Step 3: choose the model (bake-off, about 30 to 60 minutes per model)
+## Step 3: choose the model (bake-off, about 30 to 90 minutes per model)
 
 25 of the tuning changes, once per model. For each model, with its server running:
 
@@ -173,7 +193,7 @@ Runs are resumable: after any interruption, run the same command again. Nothing 
 **Choice rule (fixed now, before any run):** the model with the highest PPR + judge recall at 8K. If two
 are within 1 point, the faster one. Write down which model won and why.
 
-## Step 4: tune the stopping rule (about 4 to 8 hours)
+## Step 4: tune the stopping rule (about 4 to 14 hours, depending on the model)
 
 Set `jev_model = "local:<winner>"` in `configs/local-tune.toml` **and** `configs/local-confirm.toml`,
 restart the server with the winner if needed, then:
@@ -191,7 +211,7 @@ chosen variant: its rule is fixed in `cut_report.py`, the same rule that chose J
 variant qualifies, the stopping rule is skipped in step 5: say so, and leave `ppr_jev_cut` out of the
 confirm config's strategies.
 
-## Step 5: test once on the held-out changes (about 4 to 8 hours)
+## Step 5: test once on the held-out changes (about 4 to 14 hours)
 
 In `configs/local-confirm.toml` set `cut_thresholds = [T]` and `cut_protect = [K]` from the chosen
 variant `ppr_jev_cut@T+K` (`@1.5` means T = 1.5 and K = 0). **Commit and push that config change before
